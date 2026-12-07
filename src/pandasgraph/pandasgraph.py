@@ -613,48 +613,70 @@ class PandasGraph:
         return pd.concat(results)
 
     def _base_isochrones(
-        self, starts: pd.Series | int, limit: bool | float = False
+        self, starts: pd.Series, limit: float, per_start: bool
     ) -> pd.Series:
-        start_ids = self.to_external(starts.index.values)
+        """Distances from starts to the nodes reached within limit.
+
+        If per_start, each start's value is also its own maximum distance.
+        """
+        start_ids = starts.index.to_numpy()
+        internal = self.to_internal(start_ids)
+
         _dist = sc.dijkstra(
             self.G,
             directed=self.directed,
-            indices=start_ids,
-            limit=self._limit(limit, starts),
+            indices=internal,
+            limit=limit,
             return_predecessors=False,
         )
-        if limit:
-            # replace values above limit for each start by -1, including np.inf
-            _dist[_dist > np.array(starts.values).reshape(-1, 1)] = -1
-        else:
-            _dist[np.isinf(_dist)] = -1
+        _dist = np.atleast_2d(_dist)
+        if per_start:
+            _dist[_dist > starts.to_numpy().reshape(-1, 1)] = np.inf
 
-        df = pd.Series(_dist.flatten())
-        index = pd.MultiIndex.from_product(
-            [starts.index.values, range(_dist.shape[1])],
-            names=["source", "target"],
+        rows, cols = np.nonzero(np.isfinite(_dist))
+        targets = self.to_external(cols)
+        df = pd.Series(
+            _dist[rows, cols],
+            index=pd.MultiIndex.from_arrays(
+                [start_ids[rows], targets], names=["source", "target"]
+            ),
         )
-        df.index = index
-        return df.loc[df != -1]
 
-    def isochrones(
-        self, starts: pd.Series | int, limit: bool | float = False
-    ) -> pd.Series:
-        """Find isochrones for a start Series (node as index, value as maximum distance), if limit is False, do not restrict distance"""
-        if (isinstance(limit, bool) and not limit) or (
-            not isinstance(limit, bool) and isinstance(limit, (float, int))
-        ):
-            return self._base_isochrones(starts, limit)
+        # drop multigraph dummy nodes
+        if self.multigraph:
+            df = df.loc[targets < self._multinodes.index.min()]
+        return df
 
-        # create bins of limits to acceelerate dijsktra
+    def isochrones(self, starts: pd.Series, limit: bool | float = False) -> pd.Series:
+        """Distances from start nodes to every node they reach.
 
-        res = starts.to_frame("_values")
-        bin = pd.cut(res.groupby("source", sort=False).max(), 25)
-        res["_bin"] = bin.reindex(index=res.index, level=0)
+        Arguments:
+            starts : Series with start node ids as index, values are maximum distances
+            limit : False for no limit, a number for the same maximum distance
+                from every start, True to use each start's value as its maximum
 
-        results = []
+        Returns:
+            Series of distances with a source / target MultiIndex of node ids,
+            each start included at distance 0
+        """
+        ids = starts.index.to_numpy()
+        unknown = (ids < 0) | (ids >= len(self._internal_map))
+        unknown[~unknown] = self.to_internal(ids[~unknown]) < 0
+        if unknown.any():
+            raise ValueError(
+                f"Start nodes not in graph: {list(starts.index[unknown][:5])}"
+            )
 
-        for name, group in res.groupby("_bin", sort=False):
-            results.append(self._base_isochrones(group["_values"], limit=name.right))
+        if not (isinstance(limit, bool) and limit):
+            return self._base_isochrones(
+                starts, self._limit(limit, starts), per_start=False
+            )
 
+        # limit=True: group starts with similar maximum distances, so that
+        # dijkstra stops early for the starts with a small maximum
+        bins = pd.cut(starts, min(25, len(starts)))
+        results = [
+            self._base_isochrones(group, group.max(), per_start=True)
+            for _, group in starts.groupby(bins, observed=True, sort=False)
+        ]
         return pd.concat(results)

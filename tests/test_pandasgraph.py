@@ -399,3 +399,66 @@ class TestMultigraph:
         result = multigraph.shortest_paths(pairs)
         # Minimum weight edge is 1.0
         assert result.loc[(0, 1), "distance"] == 1.0
+
+
+# -------------------------------------------------------------------------------------
+# Isochrones
+
+
+@pytest.fixture
+def sparse_ids():
+    """Weighted chain with node ids that are not 0..n-1:
+    10 -1- 20 -2- 30 -1- 40, and 30 -5- 50 -1- 60."""
+    sources = pd.Series([10, 20, 30, 30, 50])
+    targets = pd.Series([20, 30, 40, 50, 60])
+    weights = pd.Series([1.0, 2.0, 1.0, 5.0, 1.0])
+    return PandasGraph(sources, targets, weights=weights)
+
+
+def _starts(values: dict) -> pd.Series:
+    return pd.Series(values, index=pd.Index(list(values), name="source"), dtype=float)
+
+
+class TestIsochrones:
+    def test_no_limit(self, sparse_ids):
+        res = sparse_ids.isochrones(_starts({10: 0}))
+        assert res.index.names == ["source", "target"]
+        assert res.to_dict() == {
+            (10, 10): 0.0,
+            (10, 20): 1.0,
+            (10, 30): 3.0,
+            (10, 40): 4.0,
+            (10, 50): 8.0,
+            (10, 60): 9.0,
+        }
+
+    def test_numeric_limit(self, sparse_ids):
+        # same limit for every start, start values are ignored
+        res = sparse_ids.isochrones(_starts({10: 100, 60: 100}), limit=3)
+        assert sorted(res.index) == [(10, 10), (10, 20), (10, 30), (60, 50), (60, 60)]
+
+    def test_limit_per_start(self, sparse_ids):
+        res = sparse_ids.isochrones(_starts({10: 3.5, 60: 1}), limit=True)
+        assert sorted(res.index) == [(10, 10), (10, 20), (10, 30), (60, 50), (60, 60)]
+        assert res.loc[(10, 30)] == 3.0
+
+    def test_limit_per_start_many(self, sparse_ids):
+        # more starts than bins: each start keeps its own limit
+        starts = _starts({10: 1, 20: 2, 30: 1, 40: 4, 50: 0.5, 60: 9})
+        res = sparse_ids.isochrones(starts, limit=True)
+        for (source, _), distance in res.items():
+            assert distance <= starts.loc[source]
+        assert (60, 10) in res.index and (50, 30) not in res.index
+
+    def test_directed(self, simple_directed):
+        res = simple_directed.isochrones(_starts({1: 0}))
+        assert sorted(res.index) == [(1, 1), (1, 2)]
+
+    def test_multigraph_excludes_dummies(self, multigraph):
+        res = multigraph.isochrones(_starts({0: 0}))
+        assert res.to_dict() == {(0, 0): 0.0, (0, 1): 1.0}
+
+    @pytest.mark.parametrize("node", [15, 1000, -1])
+    def test_unknown_start(self, sparse_ids, node):
+        with pytest.raises(ValueError, match="not in graph"):
+            sparse_ids.isochrones(_starts({node: 1}))
