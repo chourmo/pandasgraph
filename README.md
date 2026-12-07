@@ -1,0 +1,126 @@
+# pandasgraph
+
+Build a SciPy sparse graph from a pandas edge list, and run graph algorithms on it with results indexed by your own node ids.
+
+Edges are given as pandas Series of source and target node ids, with optional weights and directions. `PandasGraph` turns them into a `scipy.sparse` matrix and maps node ids back in every result: degrees, connected components, shortest distances and shortest paths. Duplicated source-target pairs (multigraphs) are supported.
+
+## Installation
+
+The package is published on the `urbandev` channel of prefix.dev:
+
+```bash
+pixi add --channel https://prefix.dev/urbandev pandasgraph
+```
+
+## Building a graph
+
+Node ids must be non-negative integers. They do not need to be consecutive.
+
+```python
+import pandas as pd
+from pandasgraph import PandasGraph
+
+edges = pd.DataFrame(
+    {
+        "source": [10, 20, 30, 30, 50],
+        "target": [20, 30, 40, 50, 60],
+        "length": [1.0, 2.0, 1.0, 5.0, 1.0],
+    }
+)
+
+# Undirected and weighted
+g = PandasGraph(edges["source"], edges["target"], weights=edges["length"])
+```
+
+The graph is **directed** when both `forward` and `backward` are given: boolean Series telling whether each edge can be travelled from source to target, and from target to source. `reverse_weights` gives the weight in the backward direction.
+
+```python
+g = PandasGraph(
+    edges["source"],
+    edges["target"],
+    forward=pd.Series([True] * 5),
+    backward=pd.Series([False] * 5),
+    weights=edges["length"],
+    reverse_weights=edges["length"],
+)
+```
+
+`graph_with_mask(df, "source", "target", weights="length", mask=...)` builds a graph from the columns of a DataFrame, keeping only the rows selected by a boolean mask.
+
+## Graph properties
+
+```python
+g.nodes          # Series of node ids
+g.edges()        # DataFrame of source / target pairs, both directions if directed
+g.degree()       # Series: number of edges per node
+g.in_degree()    # directed graphs: also out_degree() and in_out_degree()
+g.deadends()     # array of nodes with a single edge
+g.components()   # Series: connected component id per node
+```
+
+## Shortest distances and paths
+
+Pairs are a Series with a `source` / `target` MultiIndex of node ids. Its values are distances, used as limits when `limit=True`.
+
+```python
+pairs = pd.Series(
+    [5.0, 5.0],
+    index=pd.MultiIndex.from_tuples([(10, 40), (10, 60)], names=["source", "target"]),
+)
+
+g.shortest_distances(pairs)
+#                distance  base_distance
+# source target
+# 10     40           4.0            5.0
+#        60           9.0            5.0
+
+g.shortest_paths(pairs, limit=True)
+#                distance              path  base_distance
+# source target
+# 10     40           4.0  [10, 20, 30, 40]            5.0
+```
+
+`limit` can be:
+
+- `False` (default): no limit;
+- a number: the same maximum distance for every pair;
+- `True`: each pair's own value is its maximum distance. Pairs further apart are dropped.
+
+A pair with no path gets an `inf` distance in `shortest_distances`, and is dropped from `shortest_paths`.
+
+## Building a topology from lines
+
+`topology` gives source and target node ids to a GeoSeries of LineStrings, from their first and last points. Points closer than `tolerance` share the same node.
+
+```python
+import geopandas as gpd
+from shapely.geometry import LineString
+from pandasgraph import PandasGraph, topology
+
+lines = gpd.GeoSeries(
+    [
+        LineString([(0, 0), (1, 0)]),
+        LineString([(1, 0.05), (2, 0)]),
+        LineString([(2, 0), (2, 1)]),
+    ]
+)
+sources, targets = topology(lines, tolerance=0.1)  # [0, 1, 2], [1, 2, 3]
+g = PandasGraph(sources, targets, weights=lines.length)
+```
+
+## Other helpers
+
+- `undirected_degrees(df, "source", "target")`: degrees of the source and target node of each edge, aligned on `df`.
+- `is_deadend(sources, targets, graph)`: boolean mask of edges touching a dead end.
+- `filter_components(df, "source", "target", comp_size=...)`: keep the edges of the components with at least `comp_size` nodes. With the default `comp_size=0`, only keeps the component numbered 0.
+- `MergeIds(df, "source", "target").ids()`: group edges forming chains without branches, joined at nodes of degree 2. For each edge, returns the chain `id`, its position `pos` in the chain and a `reversed` flag.
+
+## Development
+
+```bash
+pixi run test
+```
+
+## License
+
+MIT
