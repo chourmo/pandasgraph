@@ -1,0 +1,227 @@
+import numpy as np
+import pandas as pd
+
+from pandasgraph.pandasgraph import PandasGraph  # type: ignore
+
+
+class MergeIds:
+    """Extract unique ids and position for arcs to merge in a graph dataframe"""
+
+    def __init__(self, data: pd.DataFrame, source: str, target: str):
+        self.data = data
+        self.source = source
+        self.target = target
+
+    def ids(self, dropna: bool = False, max_length: int = 100):
+        """
+        Find ids shared by continuous edges, add a position (order), and if edges shall be flipped to be merged
+
+        Args:
+            dropna : if False, reindex like self.data, otherwise drop NA values
+            max_length : max possible number of arcs to be merged
+
+        Returns:
+            a Dataframe for each edges with a linearid, position, to_reverse columns"""
+
+        if max_length <= 1:
+            raise ValueError("Minimum of 1 iteration")
+
+        # column name aliases
+        _s = self.source
+        _t = self.target
+        _s_deg = _s + "_degree"
+        _t_deg = _t + "_degree"
+
+        edges = self.data[[_s, _t]].copy()
+        edges[[_s_deg, _t_deg]] = self.undirected_degrees()
+        edges = edges.loc[(edges[_s_deg] == 2) | (edges[_t_deg] == 2)]
+
+        pairs, mapper, index = self._index_lids(edges, "_degree", "arcid", "innerid")
+
+        # case 1 : 2 edges mapped to one linear edge
+        subset = pairs.loc[
+            (pairs[_s_deg] > 2) & (pairs[_t_deg] > 2),
+            ["arcid_0", "arcid_1"],
+        ]
+
+        res = [
+            self._pack_lids(
+                subset["arcid_0"].to_numpy(),
+                subset["arcid_0"].to_numpy(),
+                0,
+                None,
+            )
+        ]
+        res.append(
+            self._pack_lids(
+                subset["arcid_1"].to_numpy(),
+                subset["arcid_0"].to_numpy(),
+                1,
+                None,
+            )
+        )
+
+        pairs = pairs.loc[(pairs[_s_deg] == 2) | (pairs[_t_deg] == 2)]
+        subset = pairs.loc[(pairs[_s_deg] > 2) & (pairs["arcid_0"] > 0)]
+
+        res.append(self._parse_lids(subset, index, mapper, max_length))
+        res = pd.concat(res)
+
+        # case 2 : iterate on backward if forward not traversed
+        # iterate results until all successors are 0
+
+        # drop traversed arcids from pairs
+        pairs = pairs.loc[
+            (~pairs.arcid_0.isin(res["arcid"].values))
+            & (~pairs.arcid_0.isin(res["arcid"].mul(-1).values))
+        ]
+
+        res = [res.copy()]
+        subset = pairs.loc[(pairs[_s_deg] > 2) & (pairs["arcid_0"] < 0)]
+        res.append(self._parse_lids(subset, index, mapper, max_length))
+        res = pd.concat(res)
+
+        # drop duplicated rows and return position, linear id and if reversed
+        res = res.reset_index(names="id")
+        res["id"] = res["id"].abs()
+
+        res["reversed"] = res["arcid"] < 0
+        res["arcid"] = res["arcid"].abs()
+
+        res = res.sort_values(["id", "pos"])
+        res = res.drop_duplicates("arcid", keep="first", ignore_index=True)
+        res["id"] = pd.factorize(res["id"])[0]
+        res["id"] = res["id"].astype("int64[pyarrow]")
+        res["pos"] = res["pos"].astype("int32[pyarrow]")
+
+        if dropna:
+            return res.set_index("arcid")
+
+        res = res.set_index("arcid").reindex(index=self.data.index)
+
+        # fill default values
+        _no_dup = res["id"].isna().copy()
+        _max = res["id"].max() + 1
+        res.loc[_no_dup, "id"] = range(_max, _max + _no_dup.sum())
+        res.loc[_no_dup, "pos"] = 0
+        res.loc[_no_dup, "reversed"] = False
+
+        return res
+
+    def source_target(self) -> tuple[pd.Series, pd.Series]:
+        """Return a tuple of source and target columns from self"""
+        return self.data[self.source], self.data[self.target]
+
+    def graph(self) -> PandasGraph:
+        """Create a graph, optionnaly on a a subset of data"""
+
+        _s, _t = self.source_target()
+        return PandasGraph(_s, _t)
+
+    def undirected_degrees(self, directed=False, suffix="_degrees"):
+        """Return a Dataframe with same index as self, and 2 columns with degrees for source and targets nodes"""
+        g = self.graph()
+        deg = g.degree()
+
+        df = pd.merge(
+            self.data[[self.source, self.target]],
+            deg.to_frame(self.source + "_degree"),
+            left_on=self.source,
+            right_index=True,
+        )
+
+        df = pd.merge(
+            df,
+            deg.to_frame(self.target + "_degree"),
+            left_on=self.target,
+            right_index=True,
+        )
+
+        return df[[self.source + "_degree", self.target + "_degree"]]
+
+    def _index_lids(self, edges, degree, arcid, innerid):
+
+        _s, _t = self.source, self.target
+        _s_deg, _t_deg = self.source + degree, self.target + degree
+
+        # make edges bidirectional, create an internal id starting at 1
+
+        fwd = (
+            edges[[_s, _t, _s_deg, _t_deg]]
+            .reset_index(names=arcid)
+            .reset_index(names=innerid)
+        )
+        fwd[innerid] = fwd[innerid] + 1
+
+        switch_cols = {
+            _s: _t,
+            _t: _s,
+            _s_deg: _t_deg,
+            _t_deg: _s_deg,
+        }
+        rev = fwd.rename(columns=switch_cols).copy()
+        rev[innerid] = rev[innerid] + fwd[innerid].max()
+        rev[arcid] = rev[arcid] * -1
+
+        df = pd.concat([fwd, rev], ignore_index=True)
+
+        mapper = (
+            df[[arcid, innerid]]
+            .set_index(innerid)
+            .sort_index()[arcid]
+            .astype("int64[pyarrow]")
+        )
+        mapper.loc[0] = pd.NA
+        mapper = mapper.sort_index()
+
+        cols = [arcid, innerid]
+        pairs = pd.merge(
+            df.loc[df[_t_deg] == 2, cols + [_t, _s_deg]],
+            df[cols + [_s, _t_deg]],
+            left_on=_t,
+            right_on=_s,
+            how="left",
+            suffixes=("_0", "_1"),
+        )
+
+        arcid_0, arcid_1 = arcid + "_0", arcid + "_1"
+        innerid_0, innerid_1 = innerid + "_0", innerid + "_1"
+
+        # drop self pairs
+        cols = [innerid_0, innerid_1, _s_deg, _t_deg, arcid_0, arcid_1]
+        pairs = pairs.loc[pairs[arcid_0].abs() != pairs[arcid_1].abs(), cols]
+
+        # index : numpy array of successors at position, if no successor point to 0
+        index = pairs[[innerid_0, innerid_1]].set_index(innerid_0)
+        index = index[innerid_1].reindex_like(mapper)
+        index = index.fillna(0).astype("int64[pyarrow]")
+        index.loc[0] = 0
+        index = index.sort_index()
+
+        return pairs, mapper, index.to_numpy()
+
+    def _pack_lids(self, values, index, pos, mapper=None):
+        if mapper is None:
+            _vals = values
+        else:
+            _vals = mapper.loc[values].values
+        df = pd.Series(data=_vals, index=index).to_frame("arcid")
+        df["pos"] = pos
+        return df.loc[values != 0].copy()
+
+    def _parse_lids(self, df, index, mapper, max_iter):
+        subset = df.copy()
+        pos = 0
+        linearid = subset["arcid_0"].to_numpy()
+        array = subset["innerid_1"].to_numpy()
+        res = [self._pack_lids(linearid, linearid, pos, mapper=None)]
+
+        pos += 1
+        res.append(self._pack_lids(array, linearid, pos, mapper))
+
+        while np.count_nonzero(array) > 0 and pos < max_iter:
+            pos += 1
+            array = np.take(index, array)
+            res.append(self._pack_lids(array, linearid, pos, mapper))
+
+        return pd.concat(res)

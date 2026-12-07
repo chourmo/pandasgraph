@@ -1,0 +1,401 @@
+"""Tests for PandasGraph core functionality."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from pandasgraph.pandasgraph import PandasGraph
+
+
+# -------------------------------------------------------------------------------------
+# Fixtures
+
+
+@pytest.fixture
+def simple_undirected():
+    """Triangle: 0-1-2-0, undirected, unweighted."""
+    sources = pd.Series([0, 1, 2])
+    targets = pd.Series([1, 2, 0])
+    return PandasGraph(sources, targets)
+
+
+@pytest.fixture
+def chain_undirected():
+    """Chain: 0-1-2-3, undirected, unweighted."""
+    sources = pd.Series([0, 1, 2])
+    targets = pd.Series([1, 2, 3])
+    return PandasGraph(sources, targets)
+
+
+@pytest.fixture
+def simple_weighted():
+    """Triangle: 0-1 (w=1), 1-2 (w=2), 2-0 (w=3), undirected."""
+    sources = pd.Series([0, 1, 2])
+    targets = pd.Series([1, 2, 0])
+    weights = pd.Series([1.0, 2.0, 3.0])
+    return PandasGraph(sources, targets, weights=weights)
+
+
+@pytest.fixture
+def simple_directed():
+    """Directed: 0->1, 1->2 (both forward only)."""
+    sources = pd.Series([0, 1])
+    targets = pd.Series([1, 2])
+    forward = pd.Series([True, True])
+    backward = pd.Series([False, False])
+    return PandasGraph(sources, targets, forward=forward, backward=backward)
+
+
+@pytest.fixture
+def bidi_directed():
+    """Bidirectional directed: 0<->1, 1->2 only."""
+    sources = pd.Series([0, 1])
+    targets = pd.Series([1, 2])
+    forward = pd.Series([True, True])
+    backward = pd.Series([True, False])
+    return PandasGraph(sources, targets, forward=forward, backward=backward)
+
+
+@pytest.fixture
+def disconnected():
+    """Two disconnected components: 0-1 and 2-3."""
+    sources = pd.Series([0, 2])
+    targets = pd.Series([1, 3])
+    return PandasGraph(sources, targets)
+
+
+@pytest.fixture
+def multigraph():
+    """Two parallel edges between 0 and 1 (unweighted multigraph)."""
+    sources = pd.Series([0, 0])
+    targets = pd.Series([1, 1])
+    weights = pd.Series([1.0, 2.0])
+    return PandasGraph(sources, targets, weights=weights)
+
+
+# -------------------------------------------------------------------------------------
+# Construction & Validation
+
+
+class TestConstruction:
+    def test_basic_construction(self, simple_undirected):
+        g = simple_undirected
+        assert g.G is not None
+        assert not g.directed
+        assert not g.weighted
+        assert not g.multigraph
+
+    def test_weighted_flag(self, simple_weighted):
+        assert simple_weighted.weighted
+
+    def test_directed_flag(self, simple_directed):
+        assert simple_directed.directed
+
+    def test_multigraph_flag(self, multigraph):
+        assert multigraph.multigraph
+
+    def test_mismatched_sources_targets(self):
+        with pytest.raises(ValueError, match="same length"):
+            PandasGraph(pd.Series([0, 1]), pd.Series([1]))
+
+    def test_mismatched_weights(self):
+        with pytest.raises(ValueError, match="same length"):
+            PandasGraph(pd.Series([0, 1]), pd.Series([1, 2]), weights=pd.Series([1.0]))
+
+    def test_mismatched_forward(self):
+        with pytest.raises(ValueError, match="same length"):
+            PandasGraph(
+                pd.Series([0, 1]),
+                pd.Series([1, 2]),
+                forward=pd.Series([True]),
+                backward=pd.Series([True, False]),
+            )
+
+    def test_mismatched_reverse_weights(self):
+        with pytest.raises(ValueError, match="same length"):
+            PandasGraph(
+                pd.Series([0, 1]),
+                pd.Series([1, 2]),
+                weights=pd.Series([1.0, 2.0]),
+                reverse_weights=pd.Series([1.0]),
+            )
+
+    def test_non_contiguous_node_ids(self):
+        """Nodes with gaps in IDs (e.g. 0, 5, 10) should work."""
+        sources = pd.Series([0, 5])
+        targets = pd.Series([5, 10])
+        g = PandasGraph(sources, targets)
+        nodes = g.nodes.values
+        assert set(nodes) == {0, 5, 10}
+
+    def test_graph_shape(self, simple_undirected):
+        n = len(simple_undirected.nodes)
+        assert simple_undirected.G.shape == (n, n)
+
+
+# -------------------------------------------------------------------------------------
+# Node Mapping
+
+
+class TestNodeMapping:
+    def test_to_internal_round_trip(self, simple_undirected):
+        g = simple_undirected
+        external = pd.Series([0, 1, 2])
+        internal = g.to_internal(external)
+        recovered = g.to_external(internal)
+        np.testing.assert_array_equal(recovered, external.to_numpy())
+
+    def test_to_internal_list(self, simple_undirected):
+        g = simple_undirected
+        internal = g.to_internal([0, 1])
+        assert isinstance(internal, np.ndarray)
+        assert len(internal) == 2
+
+    def test_to_internal_array(self, simple_undirected):
+        g = simple_undirected
+        internal = g.to_internal(np.array([0, 1, 2]))
+        assert isinstance(internal, np.ndarray)
+
+    def test_to_internal_invalid_type(self, simple_undirected):
+        with pytest.raises(ValueError):
+            simple_undirected.to_internal("bad")
+
+    def test_to_external_guard(self, simple_undirected):
+        """Guard value should pass through unchanged."""
+        g = simple_undirected
+        internal = np.array([-9999, 0])
+        result = g.to_external(internal, guard=-9999)
+        assert result[0] == -9999
+
+    def test_to_internal_none(self, simple_undirected):
+        assert simple_undirected.to_internal(None) is None
+
+    def test_to_external_none(self, simple_undirected):
+        assert simple_undirected.to_external(None) is None
+
+
+# -------------------------------------------------------------------------------------
+# Nodes & Edges
+
+
+class TestNodesEdges:
+    def test_nodes_triangle(self, simple_undirected):
+        nodes = simple_undirected.nodes
+        assert set(nodes.values) == {0, 1, 2}
+
+    def test_nodes_multigraph_excludes_dummies(self, multigraph):
+        nodes = multigraph.nodes
+        assert set(nodes.values) == {0, 1}
+
+    def test_edges_undirected(self, simple_undirected):
+        df = simple_undirected.edges()
+        assert "source" in df.columns and "target" in df.columns
+        # Triangle 0-1-2 has 3 edges
+        assert len(df) == 3
+
+    def test_edges_multigraph(self, multigraph):
+        """Dummy nodes should be collapsed; two parallel edges visible."""
+        df = multigraph.edges()
+        assert set(df["source"]).issubset({0, 1})
+        assert set(df["target"]).issubset({0, 1})
+        assert len(df) == 2
+
+    def test_edges_custom_names(self, simple_undirected):
+        df = simple_undirected.edges(source_name="s", target_name="t")
+        assert "s" in df.columns and "t" in df.columns
+
+
+# -------------------------------------------------------------------------------------
+# Degrees
+
+
+class TestDegrees:
+    def test_degree_triangle(self, simple_undirected):
+        """Each node in a triangle has degree 2."""
+        deg = simple_undirected.degree()
+        assert set(deg.index) == {0, 1, 2}
+        assert all(deg == 2)
+
+    def test_degree_chain(self, chain_undirected):
+        """Chain 0-1-2-3: endpoints have degree 1, internals have degree 2."""
+        deg = chain_undirected.degree()
+        assert deg[0] == 1
+        assert deg[1] == 2
+        assert deg[2] == 2
+        assert deg[3] == 1
+
+    def test_in_out_degree_directed(self, simple_directed):
+        """0->1->2: node 1 has in=1, out=1; node 0 has in=0, out=1; node 2 in=1, out=0."""
+        in_deg, out_deg = simple_directed.in_out_degree()
+        assert in_deg[0] == 0
+        assert in_deg[1] == 1
+        assert in_deg[2] == 1
+        assert out_deg[0] == 1
+        assert out_deg[1] == 1
+        assert out_deg[2] == 0
+
+    def test_in_degree_matches_in_out(self, simple_directed):
+        in_deg = simple_directed.in_degree()
+        in_deg2, _ = simple_directed.in_out_degree()
+        pd.testing.assert_series_equal(in_deg.sort_index(), in_deg2.sort_index())
+
+    def test_out_degree_matches_in_out(self, simple_directed):
+        out_deg = simple_directed.out_degree()
+        _, out_deg2 = simple_directed.in_out_degree()
+        pd.testing.assert_series_equal(out_deg.sort_index(), out_deg2.sort_index())
+
+    def test_degree_sum_equals_twice_edges(self, simple_undirected):
+        """For undirected graph, sum of degrees = 2 * number of edges."""
+        deg_sum = simple_undirected.degree().sum()
+        n_edges = simple_undirected.G.nnz
+        assert deg_sum == 2 * n_edges
+
+
+# -------------------------------------------------------------------------------------
+# Deadends
+
+
+class TestDeadends:
+    def test_deadends_chain(self, chain_undirected):
+        """Chain 0-1-2-3: nodes 0 and 3 are deadends."""
+        deadends = chain_undirected.deadends()
+        assert set(deadends) == {0, 3}
+
+    def test_no_deadends_triangle(self, simple_undirected):
+        """Triangle has no deadends (all degree 2)."""
+        deadends = simple_undirected.deadends()
+        assert len(deadends) == 0
+
+    def test_deadends_directed(self, simple_directed):
+        """0->1->2: nodes 0 (in=0, out=1) and 2 (in=1, out=0) are deadends."""
+        deadends = simple_directed.deadends()
+        assert set(deadends) == {0, 2}
+
+
+# -------------------------------------------------------------------------------------
+# Connected Components
+
+
+class TestComponents:
+    def test_single_component(self, simple_undirected):
+        comp = simple_undirected.components()
+        assert comp.nunique() == 1
+
+    def test_two_components(self, disconnected):
+        comp = disconnected.components()
+        assert comp.nunique() == 2
+
+    def test_component_covers_all_nodes(self, disconnected):
+        comp = disconnected.components()
+        assert set(comp.index) == {0, 1, 2, 3}
+
+    def test_component_border_nodes(self, disconnected):
+        """Border nodes of a chain component are the deadend nodes."""
+        borders = disconnected.component_border_nodes()
+        # Each component (0-1 and 2-3) has 2 border nodes
+        total_border = sum(len(v) for v in borders["node_id"])
+        assert total_border == 4
+
+
+# -------------------------------------------------------------------------------------
+# Shortest Paths & Distances
+
+
+def _make_pairs(source_target_list):
+    """Helper to create a MultiIndex Series for path queries."""
+    idx = pd.MultiIndex.from_tuples(source_target_list, names=["source", "target"])
+    return pd.Series(np.inf, index=idx)
+
+
+class TestShortestPaths:
+    def test_unweighted_distance(self, chain_undirected):
+        """Chain 0-1-2-3: distance from 0 to 3 should be 3 hops (weight 1 per edge)."""
+        pairs = _make_pairs([(0, 3)])
+        result = chain_undirected.shortest_paths(pairs)
+        assert result.loc[(0, 3), "distance"] == 3.0
+
+    def test_path_contains_endpoints(self, chain_undirected):
+        pairs = _make_pairs([(0, 3)])
+        result = chain_undirected.shortest_paths(pairs)
+        path = result.loc[(0, 3), "path"]
+        assert path[0] == 0
+        assert path[-1] == 3
+
+    def test_path_intermediate_nodes(self, chain_undirected):
+        """Path from 0 to 3 in a chain must go through 1 and 2."""
+        pairs = _make_pairs([(0, 3)])
+        result = chain_undirected.shortest_paths(pairs)
+        path = list(result.loc[(0, 3), "path"])
+        assert path == [0, 1, 2, 3]
+
+    def test_weighted_shortest_path(self):
+        """Weighted: prefer cheaper path."""
+        # Graph: 0--1 (weight 10), 0--2 (weight 1), 2--1 (weight 1)
+        # Shortest 0->1: via 2, total cost 2
+        sources = pd.Series([0, 0, 2])
+        targets = pd.Series([1, 2, 1])
+        weights = pd.Series([10.0, 1.0, 1.0])
+        g = PandasGraph(sources, targets, weights=weights)
+        pairs = _make_pairs([(0, 1)])
+        result = g.shortest_paths(pairs)
+        assert result.loc[(0, 1), "distance"] == 2.0
+        path = list(result.loc[(0, 1), "path"])
+        assert path == [0, 2, 1]
+
+    def test_no_path_excluded(self, disconnected):
+        """No path between disconnected nodes: result is empty or distance=inf."""
+        pairs = _make_pairs([(0, 2)])
+        result = disconnected.shortest_paths(pairs)
+        # Disconnected pairs should be filtered out (distance == inf)
+        assert len(result) == 0 or result.loc[(0, 2), "distance"] == np.inf
+
+    def test_shortest_distances_matches_paths(self, chain_undirected):
+        """shortest_distances should agree with shortest_paths distances."""
+        pairs = _make_pairs([(0, 3), (0, 1)])
+        paths_result = chain_undirected.shortest_paths(pairs)
+        dist_result = chain_undirected.shortest_distances(pairs)
+        for key in paths_result.index:
+            assert paths_result.loc[key, "distance"] == dist_result.loc[key, "distance"]
+
+    def test_limit_filters_long_paths(self, chain_undirected):
+        """With limit=2, path of length 3 (0->3) should be excluded."""
+        pairs = _make_pairs([(0, 3), (0, 1)])
+        pairs[:] = 2.0  # set base distance limit to 2
+        result = chain_undirected.shortest_paths(pairs, limit=2.0)
+        assert (0, 3) not in result.index
+        assert (0, 1) in result.index
+
+
+# -------------------------------------------------------------------------------------
+# Bidirectional Directed Graph
+
+
+class TestBidirectionalDirected:
+    def test_bidi_has_reverse_edges(self, bidi_directed):
+        """0<->1 should allow travel both ways; 1->2 only one way."""
+        pairs_forward = _make_pairs([(0, 2)])
+        result = bidi_directed.shortest_paths(pairs_forward)
+        assert (0, 2) in result.index
+
+        # 2->0 should not be reachable since 1->2 is one-way
+        pairs_reverse = _make_pairs([(2, 0)])
+        result_r = bidi_directed.shortest_paths(pairs_reverse)
+        assert len(result_r) == 0
+
+
+# -------------------------------------------------------------------------------------
+# Multigraph
+
+
+class TestMultigraph:
+    def test_multigraph_nodes(self, multigraph):
+        """Nodes property should only return real nodes, not dummy nodes."""
+        nodes = multigraph.nodes
+        assert set(nodes.values) == {0, 1}
+
+    def test_multigraph_shortest_path(self, multigraph):
+        """Shortest path should use minimum-weight edge."""
+        pairs = _make_pairs([(0, 1)])
+        result = multigraph.shortest_paths(pairs)
+        # Minimum weight edge is 1.0
+        assert result.loc[(0, 1), "distance"] == 1.0

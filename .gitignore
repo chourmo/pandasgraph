@@ -1,0 +1,10 @@
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+
+# caches
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+__marimo__/
+.DS_Store
