@@ -13,7 +13,8 @@ def components(
             raise ValueError("Target column must be provided if graph is None.")
         graph = PandasGraph(df[source], df[target])
 
-    df_comp = graph(undirected=True).components()
+    # weakly connected components: a directed graph is read as undirected
+    df_comp = graph.components()
     res = pd.merge(
         df[[source]],
         df_comp.to_frame("_comp"),

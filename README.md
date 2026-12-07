@@ -88,6 +88,22 @@ g.shortest_paths(pairs, limit=True)
 
 A pair with no path gets an `inf` distance in `shortest_distances`, and is dropped from `shortest_paths`.
 
+## Isochrones
+
+`isochrones` gives the distance from start nodes to every node they reach. Starts are a Series with node ids as index and maximum distances as values; `limit` works as above.
+
+```python
+starts = pd.Series([3.5, 1.0], index=pd.Index([10, 60], name="source"))
+
+g.isochrones(starts, limit=True)
+# source  target
+# 10      10        0.0
+#         20        1.0
+#         30        3.0
+# 60      50        1.0
+#         60        0.0
+```
+
 ## Building a topology from lines
 
 `topology` gives source and target node ids to a GeoSeries of LineStrings, from their first and last points. Points closer than `tolerance` share the same node.
