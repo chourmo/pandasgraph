@@ -128,8 +128,8 @@ g = PandasGraph(sources, targets, weights=lines.length)
 
 - `undirected_degrees(df, "source", "target")`: degrees of the source and target node of each edge, aligned on `df`.
 - `is_deadend(sources, targets, graph)`: boolean mask of edges touching a dead end.
-- `filter_components(df, "source", "target", comp_size=...)`: keep the edges of the components with at least `comp_size` nodes. With the default `comp_size=0`, only keeps the component numbered 0.
-- `MergeIds(df, "source", "target").ids()`: group edges forming chains without branches, joined at nodes of degree 2. For each edge, returns the chain `id`, its position `pos` in the chain and a `reversed` flag.
+- `filter_components(df, "source", "target", comp_size=...)`: keep the edges of the components with at least `comp_size` nodes. With the default `comp_size=0`, keep the largest component only.
+- `MergeIds(df, "source", "target").ids()`: group edges forming chains without branches, joined at nodes of degree 2. For each edge, returns the chain `id`, its position `pos` in the chain, and `reversed`, true when the edge must be reversed to follow the chain. Chains start at a branch: an isolated path without any branch is not merged.
 
 ## Development
 

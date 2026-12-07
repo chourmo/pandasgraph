@@ -32,7 +32,11 @@ def filter_components(
     graph: PandasGraph | None = None,
     comp_size: int = 0,
 ) -> None:
-    """Filter components by minimum component size. If graph is None, create it based on source and target columns."""
+    """Keep the edges of the components with at least comp_size nodes.
+
+    With comp_size=0 (default), keep the largest component only. If graph is
+    None, create it based on source and target columns.
+    """
 
     if graph is None:
         graph = PandasGraph(df[source], df[target])
@@ -40,7 +44,9 @@ def filter_components(
     nodes = graph.components()
 
     if comp_size == 0:
-        nodes = nodes.loc[nodes == 0].index
+        # component ids follow node order: the largest is not always 0
+        largest = nodes.value_counts().idxmax()
+        nodes = nodes.loc[nodes == largest].index
         df = df.loc[df[source].isin(nodes)]
     else:
         # find components with minimum size
