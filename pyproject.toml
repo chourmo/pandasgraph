@@ -3,7 +3,7 @@ authors = [{name = "chourmo", email = "vincenttinet@icloud.com"}]
 dependencies = ["pandas", "geopandas", "pyarrow", "numpy", "scipy>=1.18.0,<2"]
 name = "pandasgraph"
 requires-python = ">= 3.11"
-version = "0.4.2"
+version = "0.4.3"
 description = "A class and helper functions to create and use a scipy graph from an edge-based pandas dataframe"
 license = "MIT"
 readme = "README.md"
@@ -36,7 +36,7 @@ backend = { name = "pixi-build-python", version = "0.*" }
 
 [tool.pixi.package]
 name = "pandasgraph"
-version = "0.4.2"
+version = "0.4.3"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"
