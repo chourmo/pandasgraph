@@ -34,6 +34,9 @@ class MergeIds:
 
         edges = self.data[[_s, _t]].copy()
         edges[[_s_deg, _t_deg]] = self.undirected_degrees()
+        # internal arc ids are positions + 1: the sign of an arc id tells its
+        # direction, which needs ids other than 0
+        edges.index = np.arange(1, len(edges) + 1)
         edges = edges.loc[(edges[_s_deg] == 2) | (edges[_t_deg] == 2)]
 
         pairs, mapper, index = self._index_lids(edges, "_degree", "arcid", "innerid")
@@ -94,14 +97,18 @@ class MergeIds:
         res["id"] = res["id"].astype("int64[pyarrow]")
         res["pos"] = res["pos"].astype("int32[pyarrow]")
 
+        # back from internal arc ids to the index of self.data
+        res = res.set_index("arcid")
         if dropna:
-            return res.set_index("arcid")
+            res.index = self.data.index[res.index.to_numpy(dtype="int64") - 1]
+            return res
 
-        res = res.set_index("arcid").reindex(index=self.data.index)
+        res = res.reindex(index=np.arange(1, len(self.data) + 1))
+        res.index = self.data.index
 
         # fill default values
         _no_dup = res["id"].isna().copy()
-        _max = res["id"].max() + 1
+        _max = 0 if _no_dup.all() else int(res["id"].max()) + 1
         res.loc[_no_dup, "id"] = range(_max, _max + _no_dup.sum())
         res.loc[_no_dup, "pos"] = 0
         res.loc[_no_dup, "reversed"] = False

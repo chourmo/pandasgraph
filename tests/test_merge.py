@@ -1,0 +1,111 @@
+"""Tests for MergeIds and filter_components, used by urbanstreets."""
+
+import itertools
+
+import pandas as pd
+import pytest
+
+from pandasgraph import MergeIds, PandasGraph, filter_components
+
+S, T = "source", "target"
+
+
+def chain_edges(nodes, flips):
+    """Edges along nodes, each one from target to source if flipped."""
+    return [(b, a) if f else (a, b) for (a, b), f in zip(itertools.pairwise(nodes), flips)]
+
+
+def merge(df: pd.DataFrame) -> pd.DataFrame:
+    """MergeIds as urbanstreets uses it: reverse flagged edges, sort by id and pos."""
+    df = df.copy()
+    df[["id", "pos", "reversed"]] = MergeIds(df, S, T).ids()
+    rev = df["reversed"].astype(bool)
+    df.loc[rev, [S, T]] = df.loc[rev, [T, S]].to_numpy()
+    return df.sort_values(["id", "pos"])
+
+
+def assert_chains_follow(merged: pd.DataFrame) -> None:
+    """In each chain, in pos order, each edge's target is the next edge's source."""
+    for _, chain in merged.groupby("id"):
+        s, t = chain[S].to_list(), chain[T].to_list()
+        assert all(t[k] == s[k + 1] for k in range(len(chain) - 1)), list(zip(s, t))
+
+
+BRANCHES = {
+    "both ends": [(1, 10), (1, 11), (4, 40), (4, 41)],
+    "at 1": [(1, 10), (1, 11)],
+    "at 4": [(4, 40), (4, 41)],
+}
+
+
+# ------------------------------------------------------------------ MergeIds
+@pytest.mark.parametrize("branches", BRANCHES.values(), ids=BRANCHES.keys())
+@pytest.mark.parametrize("flips", list(itertools.product([False, True], repeat=3)))
+def test_chain_any_direction(flips, branches):
+    # the chain 1-2-3-4 comes first: its first edge has index 0
+    df = pd.DataFrame(chain_edges([1, 2, 3, 4], flips) + branches, columns=[S, T])
+    merged = merge(df)
+    chain = merged.loc[merged[[S, T]].isin([2, 3]).any(axis=1)]
+    assert chain["id"].nunique() == 1 and len(chain) == 3
+    assert_chains_follow(merged)
+
+
+def test_long_chain_first_edge():
+    df = pd.DataFrame(
+        chain_edges([1, 2, 3, 4, 5, 6], [False] * 5) + [(1, 10), (1, 11), (6, 60), (6, 61)],
+        columns=[S, T],
+    )
+    ids = MergeIds(df, S, T).ids()
+    chain = ids.iloc[:5]
+    assert chain["id"].nunique() == 1
+    # all five edges are travelled the same way
+    assert chain["reversed"].nunique() == 1
+
+
+def test_keeps_index_labels():
+    edges = chain_edges([1, 2, 3, 4], [False, True, False]) + [(4, 40), (4, 41)]
+    df = pd.DataFrame(edges, columns=[S, T], index=[0, 7, 3, 12, 5])
+    ids = MergeIds(df, S, T).ids()
+    assert ids.index.equals(df.index)
+    assert_chains_follow(merge(df))
+    dropped = MergeIds(df, S, T).ids(dropna=True)
+    assert set(dropped.index) == {0, 7, 3}
+
+
+def test_no_chain():
+    # no node of degree 2 next to a branch: nothing to merge, no error
+    df = pd.DataFrame([(1, 2), (1, 3), (1, 4)], columns=[S, T])
+    ids = MergeIds(df, S, T).ids()
+    assert ids.index.equals(df.index)
+    assert sorted(ids["id"]) == [0, 1, 2]
+    assert (ids["pos"] == 0).all() and (~ids["reversed"].astype(bool)).all()
+
+
+def test_path_without_branch():
+    # an isolated path has no branch to start from: each edge stays alone
+    df = pd.DataFrame(chain_edges([1, 2, 3, 4], [False] * 3), columns=[S, T])
+    ids = MergeIds(df, S, T).ids()
+    assert ids["id"].nunique() == 3
+
+
+# ---------------------------------------------------------- filter_components
+def two_components(small_first: bool) -> pd.DataFrame:
+    small = [(100, 101), (101, 102)]
+    main = [(1, 2), (2, 3), (3, 4), (3, 5), (5, 6)]
+    rows = small + main if small_first else main + small
+    return pd.DataFrame(rows, columns=[S, T])
+
+
+@pytest.mark.parametrize("small_first", [True, False])
+def test_filter_components_default_keeps_largest(small_first):
+    df = two_components(small_first)
+    graph = PandasGraph(df[S], df[T])
+    kept = filter_components(df, S, T, graph)
+    assert len(kept) == 5 and kept[S].min() == 1
+
+
+def test_filter_components_min_size():
+    df = two_components(small_first=True)
+    # sizes are in nodes: 3 for the small component, 6 for the main one
+    assert len(filter_components(df, S, T, comp_size=3)) == 7
+    assert len(filter_components(df, S, T, comp_size=4)) == 5
