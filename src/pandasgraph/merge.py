@@ -178,8 +178,15 @@ class MergeIds:
             .sort_index()[arcid]
             .astype("int64[pyarrow]")
         )
-        mapper.loc[0] = pd.NA
-        mapper = mapper.sort_index()
+        # internal id 0 maps to no arc; concat keeps int64[pyarrow], even
+        # when mapper is empty (setting NA by label would infer null[pyarrow])
+        missing = pd.Series(
+            [pd.NA],
+            index=pd.Index([0], name=mapper.index.name),
+            name=mapper.name,
+            dtype=mapper.dtype,
+        )
+        mapper = pd.concat([missing, mapper]).sort_index()
 
         cols = [arcid, innerid]
         pairs = pd.merge(
