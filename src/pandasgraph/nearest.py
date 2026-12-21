@@ -167,14 +167,14 @@ def _scipy_k(graph, search, starts, k, limit, chunk_size):
     return codes, nodes, rows_out, costs
 
 
-def _pandana_k(graph, starts, k, limit, reverse, precompute, memory):
+def _pandana_k(graph, starts, k, limit, direction, precompute, memory):
     """pandana nearest_pois, one POI category per group"""
     if not np.isfinite(limit):
         raise ValueError("engine='pandana' needs a finite limit")
     if (starts.costs != 0).any():
         raise ValueError("engine='pandana' does not support start costs")
     # pandana gives distances from each node to the POIs
-    direction = "from" if reverse else "to"
+    # the same direction as aggregate: "from" gives the costs from each node
     net = pandana_network(graph, direction, precompute, memory, limit)
     codes, nodes, rows, costs = [], [], [], []
     for code, rows_slice in starts.groups():
@@ -203,8 +203,8 @@ def reach_k(
     graph: PandasGraph,
     starts: pd.Series,
     k: int = 1,
-    limit: bool | float = False,
-    reverse: bool = False,
+    limit: float | None = None,
+    direction: str = "to",
     engine: str = "scipy",
     precompute: bool | float | None = None,
     memory: float | int = 0.1,
@@ -217,14 +217,14 @@ def reach_k(
         raise ValueError(f"engine must be one of {list(ENGINES)}, not {engine!r}")
     limit = graph._limit(limit)
     starts = _Starts(graph, starts, limit)
-    search = graph._reach_graph_reversed if reverse else graph._reach_graph
+    search = graph._search_graph(direction)
     n = search.shape[0]
 
     if len(starts) == 0:
         codes, nodes, rows, costs = [], [], [], []
     elif engine == "pandana":
         codes, nodes, rows, costs = _pandana_k(
-            graph, starts, k, limit, reverse, precompute, memory
+            graph, starts, k, limit, direction, precompute, memory
         )
     elif k == 1:
         codes, nodes, rows, costs = _scipy_nearest(graph, search, starts, k, limit)

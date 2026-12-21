@@ -80,7 +80,7 @@ def multigraph():
 class TestConstruction:
     def test_basic_construction(self, simple_undirected):
         g = simple_undirected
-        assert g.G is not None
+        assert g.matrix is not None
         assert not g.directed
         assert not g.weighted
         assert not g.multigraph
@@ -130,7 +130,7 @@ class TestConstruction:
 
     def test_graph_shape(self, simple_undirected):
         n = len(simple_undirected.nodes)
-        assert simple_undirected.G.shape == (n, n)
+        assert simple_undirected.matrix.shape == (n, n)
 
 
 # -------------------------------------------------------------------------------------
@@ -186,6 +186,15 @@ class TestNodesEdges:
     def test_nodes_multigraph_excludes_dummies(self, multigraph):
         nodes = multigraph.nodes
         assert set(nodes.values) == {0, 1}
+
+    def test_nodes_index(self, chain_undirected):
+        nodes = chain_undirected.nodes
+        assert isinstance(nodes, pd.Index) and nodes.name == "node"
+        assert nodes.tolist() == [0, 1, 2, 3]
+
+    def test_deadends_index(self, chain_undirected):
+        deadends = chain_undirected.deadends()
+        assert isinstance(deadends, pd.Index) and deadends.name == "node"
 
     def test_edges_undirected(self, simple_undirected):
         df = simple_undirected.edges()
@@ -247,7 +256,7 @@ class TestDegrees:
     def test_degree_sum_equals_twice_edges(self, simple_undirected):
         """For undirected graph, sum of degrees = 2 * number of edges."""
         deg_sum = simple_undirected.degree().sum()
-        n_edges = simple_undirected.G.nnz
+        n_edges = simple_undirected.matrix.nnz
         assert deg_sum == 2 * n_edges
 
 
@@ -289,12 +298,16 @@ class TestComponents:
         comp = disconnected.components()
         assert set(comp.index) == {0, 1, 2, 3}
 
-    def test_component_border_nodes(self, disconnected):
-        """Border nodes of a chain component are the deadend nodes."""
-        borders = disconnected.component_border_nodes()
-        # Each component (0-1 and 2-3) has 2 border nodes
-        total_border = sum(len(v) for v in borders["node_id"])
-        assert total_border == 4
+    def test_component_deadends(self, disconnected):
+        """Deadends of each component of 0-1 and 2-3: their two nodes."""
+        deadends = disconnected.component_deadends()
+        assert deadends.name == "node" and deadends.index.name == "component"
+        assert sorted(sorted(v) for v in deadends) == [[0, 1], [2, 3]]
+
+    def test_component_deadends_given_components(self, disconnected):
+        components = disconnected.components()
+        deadends = disconnected.component_deadends(components=components)
+        assert set(deadends.index) == set(components)
 
 
 # -------------------------------------------------------------------------------------
@@ -302,9 +315,8 @@ class TestComponents:
 
 
 def _make_pairs(source_target_list):
-    """Helper to create a MultiIndex Series for path queries."""
-    idx = pd.MultiIndex.from_tuples(source_target_list, names=["source", "target"])
-    return pd.Series(np.inf, index=idx)
+    """Pairs of (source, target) node ids, as a MultiIndex."""
+    return pd.MultiIndex.from_tuples(source_target_list, names=["source", "target"])
 
 
 class TestShortestPaths:
@@ -312,7 +324,7 @@ class TestShortestPaths:
         """Chain 0-1-2-3: distance from 0 to 3 should be 3 hops (weight 1 per edge)."""
         pairs = _make_pairs([(0, 3)])
         result = chain_undirected.shortest_paths(pairs)
-        assert result.loc[(0, 3), "distance"] == 3.0
+        assert result.loc[(0, 3), "cost"] == 3.0
 
     def test_path_contains_endpoints(self, chain_undirected):
         pairs = _make_pairs([(0, 3)])
@@ -338,7 +350,7 @@ class TestShortestPaths:
         g = PandasGraph(sources, targets, weights=weights)
         pairs = _make_pairs([(0, 1)])
         result = g.shortest_paths(pairs)
-        assert result.loc[(0, 1), "distance"] == 2.0
+        assert result.loc[(0, 1), "cost"] == 2.0
         path = list(result.loc[(0, 1), "path"])
         assert path == [0, 2, 1]
 
@@ -347,7 +359,7 @@ class TestShortestPaths:
         pairs = _make_pairs([(0, 2)])
         result = disconnected.shortest_paths(pairs)
         # Disconnected pairs should be filtered out (distance == inf)
-        assert len(result) == 0 or result.loc[(0, 2), "distance"] == np.inf
+        assert len(result) == 0 or result.loc[(0, 2), "cost"] == np.inf
 
     def test_shortest_distances_matches_paths(self, chain_undirected):
         """shortest_distances should agree with shortest_paths distances."""
@@ -355,12 +367,11 @@ class TestShortestPaths:
         paths_result = chain_undirected.shortest_paths(pairs)
         dist_result = chain_undirected.shortest_distances(pairs)
         for key in paths_result.index:
-            assert paths_result.loc[key, "distance"] == dist_result.loc[key, "distance"]
+            assert paths_result.loc[key, "cost"] == dist_result.loc[key, "cost"]
 
     def test_limit_filters_long_paths(self, chain_undirected):
         """With limit=2, path of length 3 (0->3) should be excluded."""
         pairs = _make_pairs([(0, 3), (0, 1)])
-        pairs[:] = 2.0  # set base distance limit to 2
         result = chain_undirected.shortest_paths(pairs, limit=2.0)
         assert (0, 3) not in result.index
         assert (0, 1) in result.index
@@ -398,7 +409,7 @@ class TestMultigraph:
         pairs = _make_pairs([(0, 1)])
         result = multigraph.shortest_paths(pairs)
         # Minimum weight edge is 1.0
-        assert result.loc[(0, 1), "distance"] == 1.0
+        assert result.loc[(0, 1), "cost"] == 1.0
 
 
 # -------------------------------------------------------------------------------------
@@ -415,14 +426,16 @@ def sparse_ids():
     return PandasGraph(sources, targets, weights=weights)
 
 
-def _starts(values: dict) -> pd.Series:
-    return pd.Series(values, index=pd.Index(list(values), name="source"), dtype=float)
+def _limits(values: dict) -> pd.Series:
+    """Maximum cost of each start"""
+    return pd.Series(values, dtype=float)
 
 
 class TestIsochrones:
     def test_no_limit(self, sparse_ids):
-        res = sparse_ids.isochrones(_starts({10: 0}))
-        assert res.index.names == ["source", "target"]
+        res = sparse_ids.isochrones([10])
+        assert res.index.names == ["start", "node"]
+        assert res.name == "cost"
         assert res.to_dict() == {
             (10, 10): 0.0,
             (10, 20): 1.0,
@@ -433,35 +446,43 @@ class TestIsochrones:
         }
 
     def test_numeric_limit(self, sparse_ids):
-        # same limit for every start, start values are ignored
-        res = sparse_ids.isochrones(_starts({10: 100, 60: 100}), limit=3)
+        # same limit for every start
+        res = sparse_ids.isochrones([10, 60], limit=3)
         assert sorted(res.index) == [(10, 10), (10, 20), (10, 30), (60, 50), (60, 60)]
 
     def test_limit_per_start(self, sparse_ids):
-        res = sparse_ids.isochrones(_starts({10: 3.5, 60: 1}), limit=True)
+        res = sparse_ids.isochrones([10, 60], limit=_limits({10: 3.5, 60: 1}))
         assert sorted(res.index) == [(10, 10), (10, 20), (10, 30), (60, 50), (60, 60)]
         assert res.loc[(10, 30)] == 3.0
 
     def test_limit_per_start_many(self, sparse_ids):
         # more starts than bins: each start keeps its own limit
-        starts = _starts({10: 1, 20: 2, 30: 1, 40: 4, 50: 0.5, 60: 9})
-        res = sparse_ids.isochrones(starts, limit=True)
-        for (source, _), distance in res.items():
-            assert distance <= starts.loc[source]
+        limit = _limits({10: 1, 20: 2, 30: 1, 40: 4, 50: 0.5, 60: 9})
+        res = sparse_ids.isochrones(limit.index, limit=limit)
+        for (start, _), cost in res.items():
+            assert cost <= limit.loc[start]
         assert (60, 10) in res.index and (50, 30) not in res.index
 
     def test_directed(self, simple_directed):
-        res = simple_directed.isochrones(_starts({1: 0}))
+        res = simple_directed.isochrones([1])
         assert sorted(res.index) == [(1, 1), (1, 2)]
 
     def test_multigraph_excludes_dummies(self, multigraph):
-        res = multigraph.isochrones(_starts({0: 0}))
+        res = multigraph.isochrones([0])
         assert res.to_dict() == {(0, 0): 0.0, (0, 1): 1.0}
 
     @pytest.mark.parametrize("node", [15, 1000, -1])
     def test_unknown_start(self, sparse_ids, node):
         with pytest.raises(ValueError, match="not in graph"):
-            sparse_ids.isochrones(_starts({node: 1}))
+            sparse_ids.isochrones([node])
+
+    def test_starts_order(self, sparse_ids):
+        res = sparse_ids.isochrones([60, 10], limit=1)
+        assert res.index.get_level_values("start").tolist() == [60, 60, 10, 10]
+
+    def test_limit_missing_start(self, sparse_ids):
+        with pytest.raises(ValueError, match="every pair or start"):
+            sparse_ids.isochrones([10, 60], limit=_limits({10: 1}))
 
 
 # -------------------------------------------------------------------------------------
@@ -469,14 +490,13 @@ class TestIsochrones:
 
 
 class TestLimit:
-    def test_numeric_limit_ignores_pair_values(self, chain_undirected):
-        """A numeric limit is the same for every pair, pair values are not limits."""
+    def test_numeric_limit(self, chain_undirected):
+        """A numeric limit is the same for every pair."""
         pairs = _make_pairs([(0, 3)])
-        pairs[:] = 1.0
         paths = chain_undirected.shortest_paths(pairs, limit=10)
         dist = chain_undirected.shortest_distances(pairs, limit=10)
-        assert paths.loc[(0, 3), "distance"] == 3.0
-        assert dist.loc[(0, 3), "distance"] == 3.0
+        assert paths.loc[(0, 3), "cost"] == 3.0
+        assert dist.loc[(0, 3), "cost"] == 3.0
 
     def test_numeric_limit_drops_further_pairs(self, chain_undirected):
         pairs = _make_pairs([(0, 1), (0, 3)])
@@ -486,7 +506,7 @@ class TestLimit:
     def test_numpy_number_limit(self, chain_undirected):
         pairs = _make_pairs([(0, 3)])
         dist = chain_undirected.shortest_distances(pairs, limit=np.int64(3))
-        assert dist.loc[(0, 3), "distance"] == 3.0
+        assert dist.loc[(0, 3), "cost"] == 3.0
 
     def test_invalid_limit(self, chain_undirected):
         with pytest.raises(ValueError, match="limit"):
@@ -494,15 +514,37 @@ class TestLimit:
 
     @pytest.mark.parametrize("method", ["shortest_paths", "shortest_distances"])
     def test_limit_per_pair(self, chain_undirected, method):
-        """limit=True: each pair's value is its own maximum distance."""
+        """A Series limit: the maximum cost of each pair."""
         pairs = _make_pairs([(0, 3), (1, 3), (2, 3)])
-        pairs[:] = [2.0, 2.0, 2.0]
-        res = getattr(chain_undirected, method)(pairs, limit=True)
+        limit = pd.Series([2.0, 2.0, 2.0], index=pairs)
+        res = getattr(chain_undirected, method)(pairs, limit=limit)
         assert sorted(res.index) == [(1, 3), (2, 3)]
+
+    @pytest.mark.parametrize("method", ["shortest_paths", "shortest_distances"])
+    def test_limit_of_unique_pairs(self, chain_undirected, method):
+        """A Series limit of unique pairs, in another order, is read by label."""
+        pairs = _make_pairs([(0, 3), (1, 3), (2, 3)])
+        limit = pd.Series([0.5, 3.0, 2.0], index=pairs[[2, 0, 1]])
+        res = getattr(chain_undirected, method)(pairs, limit=limit)
+        assert list(res.index) == [(0, 3), (1, 3)]
+
+    def test_limit_missing_pair(self, chain_undirected):
+        pairs = _make_pairs([(0, 3), (1, 3)])
+        limit = pd.Series([1.0], index=pairs[:1])
+        with pytest.raises(ValueError, match="every pair or start"):
+            chain_undirected.shortest_distances(pairs, limit=limit)
+
+    def test_pairs_must_be_multiindex(self, chain_undirected):
+        with pytest.raises(TypeError, match="MultiIndex"):
+            chain_undirected.shortest_distances([(0, 3)])
+
+    def test_limit_true_refused(self, chain_undirected):
+        with pytest.raises(ValueError, match="limit=True is replaced"):
+            chain_undirected.shortest_distances(_make_pairs([(0, 3)]), limit=True)
 
     def test_no_limit_keeps_unreachable_distances(self, disconnected):
         dist = disconnected.shortest_distances(_make_pairs([(0, 2)]))
-        assert dist.loc[(0, 2), "distance"] == np.inf
+        assert dist.loc[(0, 2), "cost"] == np.inf
 
 
 class TestZeroDistance:
@@ -516,7 +558,7 @@ class TestZeroDistance:
     def test_paths_keep_zero_distance(self, zero_edge):
         pairs = _make_pairs([(0, 1), (0, 2)])
         paths = zero_edge.shortest_paths(pairs)
-        assert paths.loc[(0, 1), "distance"] == 0.0
+        assert paths.loc[(0, 1), "cost"] == 0.0
         assert list(paths.loc[(0, 1), "path"]) == [0, 1]
 
     def test_paths_match_distances(self, zero_edge):
@@ -529,7 +571,7 @@ class TestZeroDistance:
         """Sources with fewer targets are padded: padding must not appear."""
         pairs = _make_pairs([(0, 1), (0, 2), (0, 3), (3, 2)])
         paths = chain_undirected.shortest_paths(pairs)
-        assert sorted(paths.index) == sorted(pairs.index)
+        assert sorted(paths.index) == sorted(pairs)
 
 
 class TestUnknownNodes:
@@ -558,8 +600,8 @@ class TestWeights:
         """Parallel unweighted edges: one hop, not two through the dummy node."""
         g = PandasGraph(pd.Series([0, 0, 1]), pd.Series([1, 1, 2]))
         dist = g.shortest_distances(_make_pairs([(0, 1), (0, 2)]))
-        assert dist["distance"].to_dict() == {(0, 1): 1.0, (0, 2): 2.0}
-        res = g.isochrones(_starts({0: 0}))
+        assert dist["cost"].to_dict() == {(0, 1): 1.0, (0, 2): 2.0}
+        res = g.isochrones([0])
         assert res.to_dict() == {(0, 0): 0.0, (0, 1): 1.0, (0, 2): 2.0}
 
     def test_unweighted_multigraph_properties(self):
@@ -578,7 +620,7 @@ class TestWeights:
             weights=pd.Series([2.0, 3.0]),
         )
         dist = g.shortest_distances(_make_pairs([(1, 0), (0, 2), (2, 0)]))
-        assert dist["distance"].to_dict() == {
+        assert dist["cost"].to_dict() == {
             (1, 0): 2.0,
             (0, 2): 5.0,
             (2, 0): np.inf,
@@ -594,7 +636,7 @@ class TestWeights:
             reverse_weights=pd.Series([7.0]),
         )
         dist = g.shortest_distances(_make_pairs([(0, 1), (1, 0)]))
-        assert dist["distance"].to_dict() == {(0, 1): 2.0, (1, 0): 7.0}
+        assert dist["cost"].to_dict() == {(0, 1): 2.0, (1, 0): 7.0}
 
     def test_reverse_weights_need_weights(self):
         with pytest.raises(ValueError, match="needs weights"):
@@ -604,10 +646,10 @@ class TestWeights:
 
 
 # -------------------------------------------------------------------------------------
-# graph_with_mask, pair index names
+# from_frame, directed, pair index names
 
 
-class TestGraphWithMask:
+class TestFromFrame:
     @pytest.fixture
     def df(self):
         return pd.DataFrame(
@@ -618,39 +660,79 @@ class TestGraphWithMask:
                 "bwd": [True, False, True, True],
                 "w": [1.0, 2.0, 3.0, 4.0],
                 "keep": [True, True, True, False],
-            }
+            },
+            index=[10, 11, 12, 13],
         )
 
     def test_columns(self, df):
-        from pandasgraph import graph_with_mask
-
-        g = graph_with_mask(df, "s", "t", "fwd", "bwd", weights="w")
+        g = PandasGraph.from_frame(
+            df, "s", "t", forward="fwd", backward="bwd", weights="w"
+        )
         assert g.directed and g.weighted
         dist = g.shortest_distances(_make_pairs([(0, 2), (2, 0)]))
-        assert dist["distance"].to_dict() == {(0, 2): 3.0, (2, 0): np.inf}
+        assert dist["cost"].to_dict() == {(0, 2): 3.0, (2, 0): np.inf}
 
-    def test_mask(self, df):
-        from pandasgraph import graph_with_mask
+    def test_default_columns(self, df):
+        g = PandasGraph.from_frame(df.rename(columns={"s": "source", "t": "target"}))
+        assert set(g.nodes) == {0, 1, 2, 3, 4}
 
-        g = graph_with_mask(df, "s", "t", mask=df["keep"])
+    @pytest.mark.parametrize("mask", ["keep", "series", "array"])
+    def test_mask(self, df, mask):
+        mask = {"keep": "keep", "series": df["keep"], "array": df["keep"].to_numpy()}[
+            mask
+        ]
+        g = PandasGraph.from_frame(df, "s", "t", weights="w", mask=mask)
         assert set(g.nodes) == {0, 1, 2, 3}
 
-    def test_missing_column(self, df):
-        from pandasgraph import graph_with_mask
+    def test_series_and_arrays(self, df):
+        g = PandasGraph.from_frame(df, df["s"], df["t"].to_numpy(), weights=df["w"])
+        expected = PandasGraph.from_frame(df, "s", "t", weights="w")
+        assert _arcs(g) == _arcs(expected)
 
+    def test_missing_column(self, df):
         with pytest.raises(ValueError, match="not found"):
-            graph_with_mask(df, "s", "t", weights="length")
+            PandasGraph.from_frame(df, "s", "t", weights="length")
+
+    def test_series_of_another_index(self, df):
+        with pytest.raises(ValueError, match="index of df"):
+            PandasGraph.from_frame(df, "s", "t", weights=pd.Series([1.0] * 4))
+
+    def test_not_a_frame(self):
+        with pytest.raises(TypeError, match="DataFrame"):
+            PandasGraph.from_frame({"source": [0], "target": [1]})
+
+
+class TestDirected:
+    def test_directed_without_directions(self):
+        g = _chain(directed=True)
+        assert g.directed
+        assert _arcs(g) == [(0, 1), (1, 2), (2, 3)]
+
+    def test_directed_from_frame(self):
+        df = pd.DataFrame({"source": [0, 1], "target": [1, 2]})
+        g = PandasGraph.from_frame(df, directed=True)
+        assert _arcs(g) == [(0, 1), (1, 2)]
+
+    def test_directed_false_with_directions(self):
+        with pytest.raises(ValueError, match="directed graph"):
+            _chain(
+                forward=pd.Series([True] * 3),
+                backward=pd.Series([True] * 3),
+                directed=False,
+            )
+
+    def test_undirected(self):
+        assert not _chain(directed=False).directed
 
 
 class TestPairIndexNames:
     def test_any_level_names(self, chain_undirected):
         """Pairs are read by level position, their names are kept."""
         idx = pd.MultiIndex.from_tuples([(0, 3), (0, 1), (2, 3)], names=["o", "d"])
-        pairs = pd.Series(np.inf, index=idx)
-        dist = chain_undirected.shortest_distances(pairs)
+        dist = chain_undirected.shortest_distances(idx)
         assert dist.index.names == ["o", "d"]
-        assert dist["distance"].to_dict() == {(0, 3): 3.0, (0, 1): 1.0, (2, 3): 1.0}
-        paths = chain_undirected.shortest_paths(pd.Series(2.0, index=idx), limit=True)
+        assert dist["cost"].to_dict() == {(0, 3): 3.0, (0, 1): 1.0, (2, 3): 1.0}
+        paths = chain_undirected.shortest_paths(idx, limit=pd.Series(2.0, index=idx))
         assert sorted(paths.index) == [(0, 1), (2, 3)]
 
 
@@ -673,51 +755,56 @@ def _uneven_pairs():
     """One source with many targets, others with one: padding was costly."""
     src = [0] * 20 + [7, 13, 35, 35, 22]
     tgt = list(range(1, 21)) + [7, 0, 0, 1, 30]
-    return pd.Series(
-        np.linspace(5, 30, len(src)),
-        index=pd.MultiIndex.from_arrays([src, tgt], names=["source", "target"]),
-    )
+    return pd.MultiIndex.from_arrays([src, tgt], names=["source", "target"])
+
+
+def _uneven_limits() -> pd.Series:
+    return pd.Series(np.linspace(5, 30, 25), index=_uneven_pairs())
 
 
 class TestPairsWithoutPadding:
     @pytest.mark.parametrize("method", ["shortest_paths", "shortest_distances"])
     def test_duplicated_pairs(self, chain_undirected, method):
-        """Each input pair gives one row, with its own value."""
+        """Each input pair gives one row."""
         idx = pd.MultiIndex.from_tuples(
             [(0, 3), (0, 3), (0, 3), (0, 1)], names=["source", "target"]
         )
-        pairs = pd.Series([5.0, 6.0, 7.0, 9.0], index=idx)
-        res = getattr(chain_undirected, method)(pairs)
+        res = getattr(chain_undirected, method)(idx)
         assert list(res.index) == list(idx)
-        assert res["base_distance"].tolist() == [5.0, 6.0, 7.0, 9.0]
-        assert res["distance"].tolist() == [3.0, 3.0, 3.0, 1.0]
+        assert res["cost"].tolist() == [3.0, 3.0, 3.0, 1.0]
 
     @pytest.mark.parametrize("method", ["shortest_paths", "shortest_distances"])
     def test_duplicated_pairs_own_limits(self, chain_undirected, method):
-        """limit=True: each copy of a pair is kept or dropped by its own value."""
+        """Each copy of a pair is kept or dropped by its own limit."""
         idx = pd.MultiIndex.from_tuples(
             [(0, 3), (0, 3), (0, 3), (0, 1), (2, 0)], names=["source", "target"]
         )
-        pairs = pd.Series([2.0, 3.0, 7.0, 9.0, 1.0], index=idx)
-        res = getattr(chain_undirected, method)(pairs, limit=True)
+        limit = pd.Series([2.0, 3.0, 7.0, 9.0, 1.0], index=idx)
+        res = getattr(chain_undirected, method)(idx, limit=limit)
         assert list(res.index) == [(0, 3), (0, 3), (0, 1)]
-        assert res["base_distance"].tolist() == [3.0, 7.0, 9.0]
+        assert res["cost"].tolist() == [3.0, 3.0, 1.0]
+
+    def test_duplicated_pairs_need_their_index(self, chain_undirected):
+        idx = pd.MultiIndex.from_tuples([(0, 3), (0, 3), (0, 1)])
+        limit = pd.Series([1.0, 2.0, 3.0], index=idx[[0, 2, 1]])
+        with pytest.raises(ValueError, match="index of the pairs"):
+            chain_undirected.shortest_distances(idx, limit=limit)
 
     @pytest.mark.parametrize("method", ["shortest_paths", "shortest_distances"])
     def test_input_order(self, grid_graph, method):
         pairs = _uneven_pairs()
         res = getattr(grid_graph, method)(pairs)
-        assert list(res.index) == list(pairs.index)
+        assert list(res.index) == list(pairs)
 
     def test_uneven_paths_match_distances(self, grid_graph):
         pairs = _uneven_pairs()
         paths = grid_graph.shortest_paths(pairs)
         dist = grid_graph.shortest_distances(pairs)
-        assert np.allclose(paths["distance"], dist["distance"])
+        assert np.allclose(paths["cost"], dist["cost"])
         weights = {}
         for s, t, w in zip(
             *[grid_graph.edges()[c] for c in ("source", "target")],
-            grid_graph.G.data,
+            grid_graph.matrix.data,
             strict=True,
         ):
             weights[(s, t)] = weights[(t, s)] = w
@@ -725,7 +812,7 @@ class TestPairsWithoutPadding:
             path = list(row["path"])
             assert path[0] == source and path[-1] == target
             length = sum(weights[e] for e in zip(path[:-1], path[1:], strict=True))
-            assert np.isclose(length, row["distance"])
+            assert np.isclose(length, row["cost"])
 
     def test_path_dtype(self, chain_undirected):
         paths = chain_undirected.shortest_paths(_make_pairs([(0, 3)]))
@@ -733,31 +820,37 @@ class TestPairsWithoutPadding:
         assert paths["path"].list.len().tolist() == [4]
 
     def test_empty_pairs(self, chain_undirected):
-        idx = pd.MultiIndex.from_arrays([[], []], names=["source", "target"])
-        pairs = pd.Series([], index=idx, dtype=float)
+        pairs = pd.MultiIndex.from_arrays([[], []], names=["source", "target"])
         assert len(chain_undirected.shortest_paths(pairs)) == 0
         assert len(chain_undirected.shortest_distances(pairs)) == 0
+        limit = pd.Series([], index=pairs, dtype=float)
+        assert len(chain_undirected.shortest_paths(pairs, limit=limit)) == 0
+        assert (
+            len(chain_undirected.isochrones([], limit=pd.Series([], dtype=float))) == 0
+        )
 
 
 class TestChunks:
     @pytest.mark.parametrize("chunk_size", [1, 2, 3, 100])
-    @pytest.mark.parametrize("limit", [False, 12.0, True])
+    @pytest.mark.parametrize("limit", [None, 12.0, "series"])
     def test_same_results(self, grid_graph, chunk_size, limit):
         pairs = _uneven_pairs()
+        if limit == "series":
+            limit = _uneven_limits()
         for method in ("shortest_distances", "shortest_paths"):
             ref = getattr(grid_graph, method)(pairs, limit=limit).sort_index()
             res = getattr(grid_graph, method)(
                 pairs, limit=limit, chunk_size=chunk_size
             ).sort_index()
             assert list(res.index) == list(ref.index)
-            assert np.allclose(res["distance"], ref["distance"])
+            assert np.allclose(res["cost"], ref["cost"])
             if method == "shortest_paths":
                 assert res["path"].tolist() == ref["path"].tolist()
 
     @pytest.mark.parametrize("chunk_size", [1, 2, 100])
     def test_isochrones(self, sparse_ids, chunk_size):
-        starts = _starts({10: 3.5, 60: 1, 40: 2})
-        for limit in (False, 3, True):
+        starts = [10, 60, 40]
+        for limit in (None, 3, _limits({10: 3.5, 60: 1, 40: 2})):
             ref = sparse_ids.isochrones(starts, limit=limit).sort_index()
             res = sparse_ids.isochrones(
                 starts, limit=limit, chunk_size=chunk_size
@@ -774,7 +867,7 @@ class TestChunks:
         for chunk_size in (1, None):
             res = g.shortest_paths(pairs, chunk_size=chunk_size)
             assert res["path"].tolist() == [[0, 1, 2, 3], [3, 2, 1, 0], [1, 0]]
-            assert res["distance"].tolist() == [3.0, 3.0, 1.0]
+            assert res["cost"].tolist() == [3.0, 3.0, 1.0]
 
     def test_invalid_chunk_size(self, chain_undirected):
         with pytest.raises(ValueError, match="chunk_size"):
@@ -856,7 +949,7 @@ class TestIndexAlignment:
         weights = pd.Series([5.0, 1.0, 2.0], index=[12, 10, 11])
         g = PandasGraph(sources, targets, weights=weights)
         expected = _chain(weights=pd.Series([1.0, 2.0, 5.0]))
-        np.testing.assert_array_equal(g.G.toarray(), expected.G.toarray())
+        np.testing.assert_array_equal(g.matrix.toarray(), expected.matrix.toarray())
 
     def test_other_index(self):
         sources = pd.Series([0, 1, 2], index=[10, 11, 12])
@@ -933,11 +1026,11 @@ class TestIdValidation:
 
 class TestLimitValidation:
     def test_reach_true(self):
-        with pytest.raises(ValueError, match="limit must be False or a non-negative"):
+        with pytest.raises(ValueError, match="limit must be None or a non-negative"):
             _chain().reach(pd.Series(0.0, index=[0]), limit=True)
 
     def test_pairs_message(self):
-        with pytest.raises(ValueError, match="limit must be False, True or"):
+        with pytest.raises(ValueError, match="limit must be None or a non-negative"):
             _chain().shortest_distances(_make_pairs([(0, 3)]), limit="3")
 
     @pytest.mark.parametrize("limit", [-1, np.nan])

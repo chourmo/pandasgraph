@@ -57,9 +57,9 @@ def _random_values(g: PandasGraph, k: int = 30, seed: int = 1) -> pd.Series:
 def _reference(g, values, distance, agg="sum", decay="flat", direction="from"):
     """Brute force with isochrones from every node"""
     nodes = np.sort(g.nodes.to_numpy())
-    iso = g.isochrones(pd.Series(0.0, index=nodes), limit=distance)
+    iso = g.isochrones(nodes, limit=distance)
     pairs = iso.rename("d").reset_index()
-    node, other = ("source", "target") if direction == "from" else ("target", "source")
+    node, other = ("start", "node") if direction == "from" else ("node", "start")
     vals = values.dropna().rename("value").rename_axis(other).reset_index()
     df = pairs.merge(vals, on=other)
     decays = agg in ("sum", "mean") and distance > 0

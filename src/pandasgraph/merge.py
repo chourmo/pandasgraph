@@ -1,11 +1,43 @@
+"""Chains of edges without branches, to be merged into single edges"""
+
 import numpy as np
 import pandas as pd
 
+from pandasgraph._deprecation import deprecated
 from pandasgraph.indicators import undirected_degrees
 from pandasgraph.pandasgraph import PandasGraph
 
 
-class MergeIds:
+def merge_chains(
+    df: pd.DataFrame,
+    source: str,
+    target: str,
+    *,
+    max_length: int = 100,
+    dropna: bool = False,
+) -> pd.DataFrame:
+    """Group the edges forming chains without branches, joined at nodes of
+    degree 2, to merge each chain into a single edge.
+
+    Chains start at a branch: an isolated path or cycle without any branch is
+    not merged.
+
+    Arguments:
+        df : edges
+        source, target : node id columns
+        max_length : maximum number of edges of a chain
+        dropna : if True, only the edges of chains, otherwise every edge of
+            df, an edge out of any chain being its own chain
+
+    Returns:
+        DataFrame with the index of df, columns id (chain id), pos (position
+        of the edge in its chain) and reversed (true when the edge must be
+        reversed to follow its chain)
+    """
+    return _ChainIds(df, source, target).ids(dropna=dropna, max_length=max_length)
+
+
+class _ChainIds:
     """Extract unique ids and position for arcs to merge in a graph dataframe"""
 
     def __init__(self, data: pd.DataFrame, source: str, target: str):
@@ -227,3 +259,11 @@ class MergeIds:
             res.append(self._pack_lids(array, linearid, pos, mapper))
 
         return pd.concat(res)
+
+
+class MergeIds(_ChainIds):
+    """Deprecated: use merge_chains"""
+
+    def __init__(self, data: pd.DataFrame, source: str, target: str):
+        deprecated("MergeIds(df, source, target).ids() is replaced by merge_chains")
+        super().__init__(data, source, target)

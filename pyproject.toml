@@ -61,7 +61,12 @@ select = ["E", "W", "F", "I", "B", "UP"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 # pandas 4 deprecations fail the tests instead of passing silently
-filterwarnings = ["error::pandas.errors.Pandas4Warning"]
+# pandas 4 deprecations, and the deprecated pandasgraph API, fail the tests:
+# the tests of deprecations catch their warnings
+filterwarnings = [
+  "error::pandas.errors.Pandas4Warning",
+  "error::pandasgraph.PandasGraphDeprecationWarning",
+]
 
 [tool.pixi.package.build]
 backend = { name = "pixi-build-python", version = "0.*" }
