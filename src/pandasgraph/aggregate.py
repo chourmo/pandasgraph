@@ -195,11 +195,13 @@ def _scipy_aggregate(
     chunk_size: int | None,
 ) -> np.ndarray:
     """Array of shape (columns, distances, internal nodes)"""
-    reach = graph._reach_graph
     # "from": a node gets the values it reaches, so search from each node with
     # values on the reversed graph
-    search = reach.T.tocsr() if direction == "from" else reach
-    n = reach.shape[0]
+    if direction == "from":
+        search = graph._reach_graph_reversed
+    else:
+        search = graph._reach_graph
+    n = search.shape[0]
     n_cols = values.sums.shape[1]
     shape = (n_cols, len(distances), n)
     sums = np.zeros(shape)
@@ -271,8 +273,10 @@ def _pandana_arcs(graph: PandasGraph, direction: str) -> ss.csr_array:
     pandana counts arcs of weight 0 as 0.001: the dummy nodes of a multigraph,
     joined by an arc of weight 0, are contracted, each path x -> dummy -> y
     becoming an arc x -> y. Dummy nodes are left without arcs."""
-    reach = graph._reach_graph
-    arcs = reach if direction == "from" else reach.T.tocsr()
+    if direction == "from":
+        arcs = graph._reach_graph
+    else:
+        arcs = graph._reach_graph_reversed
     real = graph._real_nodes()
     if real is None:
         return arcs

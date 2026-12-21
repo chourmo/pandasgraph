@@ -331,6 +331,7 @@ class GeoPandasGraph(PandasGraph):
         snap_speed: float | None = None,
         group: str | pd.Series | np.ndarray | None = None,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ) -> gpd.GeoDataFrame:
         """Nodes reached from points left at costs: each point is snapped to
         its nearest node, then reach.
@@ -347,6 +348,8 @@ class GeoPandasGraph(PandasGraph):
             group : one search per group: a column name, a Series with the
                 index of points, or an array. None: a single search
             chunk_size : number of groups computed at once
+            reverse : if True, costs from each node to the points, such as
+                the time to the nearest equipment on a directed graph
 
         Returns:
             GeoDataFrame with columns [group,] node, cost and the node Point,
@@ -367,7 +370,7 @@ class GeoPandasGraph(PandasGraph):
             index = pd.MultiIndex.from_arrays(
                 [groups, ids], names=["group" if name is None else name, "node"]
             )
-        res = self.reach(pd.Series(start, index=index), limit, chunk_size)
+        res = self.reach(pd.Series(start, index=index), limit, chunk_size, reverse)
         return self.to_geodataframe(res).reset_index()
 
     def points_reach_table(
@@ -377,11 +380,15 @@ class GeoPandasGraph(PandasGraph):
         max_snap: float = np.inf,
         snap_speed: float | None = None,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ) -> "PointReachTable":
         """Costs from each point to the nodes it reaches within limit, snap
         included, to be combined many times with point costs by
-        PointReachTable.combine. Points are labelled by their index."""
-        return PointReachTable(self, points, limit, max_snap, snap_speed, chunk_size)
+        PointReachTable.combine. Points are labelled by their index. reverse:
+        costs from each node to the points, as in reach_points"""
+        return PointReachTable(
+            self, points, limit, max_snap, snap_speed, chunk_size, reverse
+        )
 
     # ----------------------------------------------------------------------------------
     # Aggregate from points
@@ -460,6 +467,7 @@ class PointReachTable:
         max_snap: float = np.inf,
         snap_speed: float | None = None,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ):
         geoms = _geoseries(points)
         if geoms.index.has_duplicates:
@@ -472,7 +480,9 @@ class PointReachTable:
         snap = _snap_costs(distance, snap_speed)
         ok = (node >= 0) & (snap <= limit)
         nodes, inverse = np.unique(node[ok], return_inverse=True)
-        self.table = graph.reach_table(graph._external_map[nodes], limit, chunk_size)
+        self.table = graph.reach_table(
+            graph._external_map[nodes], limit, chunk_size, reverse
+        )
         self.point_node = np.full(len(node), -1, dtype=np.int64)
         self.point_node[ok] = inverse
         self.point_snap = np.where(ok, snap, np.inf)

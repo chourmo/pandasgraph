@@ -792,6 +792,14 @@ class PandasGraph:
         n = self.G.shape[0]
         return ss.csr_array((data[first], (rows[first], cols[first])), shape=(n, n))
 
+    @cached_property
+    def _reach_graph_reversed(self) -> ss.csr_array:
+        """_reach_graph with every arc reversed: a search on it gives the costs
+        from each node to its sources. The same matrix if undirected"""
+        if not self.directed:
+            return self._reach_graph
+        return self._reach_graph.T.tocsr()
+
     @staticmethod
     def _start_costs(starts: pd.Series):
         """Groups, node ids and costs of starts, indexed by node ids or by
@@ -859,6 +867,7 @@ class PandasGraph:
         starts: pd.Series,
         limit: bool | float = False,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ) -> pd.Series:
         """Lowest cost of every node reached from several starts.
 
@@ -874,6 +883,9 @@ class PandasGraph:
                 cost included
             chunk_size : number of groups computed at once, by default as
                 many as fit in 256 MiB
+            reverse : if True, the cost of a node is from the node to the
+                starts, such as the time to the nearest equipment on a
+                directed graph. The same as False on an undirected graph
 
         Returns:
             Series "cost" indexed by node ids, or by (group, node) ids, ordered
@@ -889,7 +901,7 @@ class PandasGraph:
 
         # one virtual source per group, with an arc to each of its starts
         codes, internal, costs = self._lowest_per_node(codes, internal, costs)
-        graph = self._reach_graph
+        graph = self._reach_graph_reversed if reverse else self._reach_graph
         n = graph.shape[0]
         n_groups = int(codes[-1]) + 1
         size = self._chunk_size(chunk_size, 8)
@@ -940,6 +952,7 @@ class PandasGraph:
         starts: pd.Index | np.ndarray | list,
         limit: bool | float,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ) -> "ReachTable":
         """Costs from each start to the nodes it reaches within limit, to be
         combined many times with start costs by ReachTable.combine.
@@ -949,8 +962,9 @@ class PandasGraph:
             limit : maximum cost stored, False for no limit
             chunk_size : number of starts computed at once, by default as
                 many as fit in 256 MiB
+            reverse : if True, costs from each node to the starts, as in reach
         """
-        return ReachTable(self, starts, limit, chunk_size)
+        return ReachTable(self, starts, limit, chunk_size, reverse)
 
     # ----------------------------------------------------------------------------------
     # Aggregate: values within a distance of every node
@@ -1028,6 +1042,7 @@ class ReachTable:
         graph : the PandasGraph
         starts : pd.Index of start node ids
         limit : maximum cost stored, inf without limit
+        reverse : if True, costs are from each node to its start
         offsets : int64 array, the nodes reached from starts[i] are
             nodes[offsets[i]:offsets[i + 1]]
         nodes : internal indices of the reached nodes, int32 below 2**31 nodes
@@ -1040,9 +1055,11 @@ class ReachTable:
         starts: pd.Index | np.ndarray | list,
         limit: bool | float,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ):
         self.graph = graph
         self.limit = graph._limit(limit)
+        self.reverse = bool(reverse)
         ids = pd.unique(np.asarray(starts))
         if len(ids) == 0:
             # an empty list gives float ids
@@ -1055,10 +1072,16 @@ class ReachTable:
         size = graph._chunk_size(chunk_size, 8)
         real = graph._real_nodes()
 
+        search = graph._reach_graph_reversed if reverse else graph._reach_graph
         counts, nodes, costs = [], [], []
         for first in range(0, len(internal), size):
-            dist = graph._dijkstra(
-                internal[first : first + size], self.limit, predecessors=False
+            dist = np.atleast_2d(
+                sc.dijkstra(
+                    search,
+                    directed=True,
+                    indices=internal[first : first + size],
+                    limit=self.limit,
+                )
             )
             reached = np.isfinite(dist)
             if real is not None:

@@ -130,6 +130,14 @@ g.reach(starts, limit=4)
 
 Each search is a single Dijkstra from a virtual source linked to its starts. Results are ordered by group, in order of first appearance, then by node id. `chunk_size` sets the number of groups computed at once.
 
+`reverse=True` gives instead the cost from each node to the starts: on a directed graph, the time to the nearest equipment of each group, one-way streets included. It is the same as `reverse=False` on an undirected graph, and `reach_table`, `reach_points` and `points_reach_table` take it too.
+
+```python
+equipments = pd.Series(0.0, index=pd.MultiIndex.from_arrays(
+    [["school", "school", "pharmacy"], [20, 50, 40]], names=["type", "node"]))
+g.reach(equipments, limit=900, reverse=True)   # (type, node) -> time to the nearest
+```
+
 When the same starts are used many times with different costs, `reach_table` computes the distances from each start once, up to a limit, and `combine` adds the start costs without a new search:
 
 ```python

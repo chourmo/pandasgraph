@@ -85,6 +85,26 @@ def _grouped(entries: list[tuple]) -> pd.Series:
     )
 
 
+def _reference_reverse(
+    g: PandasGraph, starts: pd.Series, limit: float = np.inf
+) -> dict:
+    """Brute force: isochrones from every node, then the lowest start cost plus
+    the distance from the node to the start"""
+    grouped = isinstance(starts.index, pd.MultiIndex)
+    nodes = g.nodes.to_numpy()
+    dist = g.isochrones(pd.Series(0.0, index=nodes)).rename("d").reset_index()
+    rows = []
+    for key, cost in starts.items():
+        group, node = key if grouped else (None, key)
+        to_start = dist.loc[dist["target"] == node]
+        for source, d in zip(to_start["source"], to_start["d"], strict=True):
+            if cost + d <= limit:
+                rows.append((group, source, cost + d))
+    df = pd.DataFrame(rows, columns=["group", "node", "cost"])
+    best = df.groupby(["group", "node"], sort=False, dropna=False)["cost"].min()
+    return {(k if grouped else k[1]): v for k, v in best.items()}
+
+
 # -------------------------------------------------------------------------------------
 # reach
 
@@ -220,6 +240,40 @@ class TestReach:
             g.reach(pd.Series([0.0], index=idx))
         with pytest.raises(ValueError, match="Series"):
             g.reach([0])
+
+
+class TestReachReverse:
+    def test_directed_one_way(self):
+        g = PandasGraph(
+            pd.Series([0, 1]),
+            pd.Series([1, 2]),
+            forward=pd.Series([True, True]),
+            backward=pd.Series([False, False]),
+        )
+        starts = pd.Series([0.0], index=[1])
+        assert g.reach(starts, reverse=True).to_dict() == {0: 1.0, 1: 0.0}
+
+    @pytest.mark.parametrize("limit", [np.inf, 12.5])
+    def test_groups(self, graph, limit):
+        starts = _grouped(
+            [("a", 0, 0.0), ("a", 240, 3.0), ("b", 480, 1.0), ("b", 130, 0.0)]
+        )
+        res = graph.reach(starts, limit=limit, reverse=True)
+        _assert_same(res, _reference_reverse(graph, starts, limit))
+
+    def test_undirected_is_reach(self):
+        g = GRAPHS["undirected_multi"]()
+        starts = pd.Series([0.0, 2.0], index=[0, 240])
+        pd.testing.assert_series_equal(g.reach(starts, reverse=True), g.reach(starts))
+
+    def test_table_combine_is_reach(self, graph):
+        table = graph.reach_table([0, 240, 480], limit=20, reverse=True)
+        assert table.reverse
+        starts = _grouped([("a", 0, 1.0), ("a", 480, 0.0), ("b", 240, 2.0)])
+        res = table.combine(starts, limit=15)
+        ref = graph.reach(starts, limit=15, reverse=True)
+        pd.testing.assert_index_equal(res.index, ref.index)
+        assert np.allclose(res, ref, rtol=1e-6, atol=0)
 
 
 # -------------------------------------------------------------------------------------
