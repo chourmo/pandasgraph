@@ -60,7 +60,7 @@ g.components()   # Series: connected component id per node
 
 ## Shortest distances and paths
 
-Pairs are a Series with a `source` / `target` MultiIndex of node ids. Its values are distances, used as limits when `limit=True`.
+Pairs are a Series with a MultiIndex of node ids: sources on the first level, targets on the second, with any names. Its values are distances, used as limits when `limit=True`.
 
 ```python
 pairs = pd.Series(
@@ -135,6 +135,7 @@ g = PandasGraph(sources, targets, weights=lines.length)
 
 ```bash
 pixi run test
+pixi run lint    # ruff check, `pixi run format` to format
 ```
 
 ## License

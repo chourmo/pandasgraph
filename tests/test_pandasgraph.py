@@ -6,7 +6,6 @@ import pytest
 
 from pandasgraph.pandasgraph import PandasGraph
 
-
 # -------------------------------------------------------------------------------------
 # Fixtures
 
@@ -225,7 +224,7 @@ class TestDegrees:
         assert deg[3] == 1
 
     def test_in_out_degree_directed(self, simple_directed):
-        """0->1->2: node 1 has in=1, out=1; node 0 has in=0, out=1; node 2 in=1, out=0."""
+        """0->1->2: node 0 in=0 out=1, node 1 in=1 out=1, node 2 in=1 out=0."""
         in_deg, out_deg = simple_directed.in_out_degree()
         assert in_deg[0] == 0
         assert in_deg[1] == 1
@@ -598,3 +597,54 @@ class TestWeights:
             PandasGraph(
                 pd.Series([0]), pd.Series([1]), reverse_weights=pd.Series([1.0])
             )
+
+
+# -------------------------------------------------------------------------------------
+# graph_with_mask, pair index names
+
+
+class TestGraphWithMask:
+    @pytest.fixture
+    def df(self):
+        return pd.DataFrame(
+            {
+                "s": [0, 1, 2, 3],
+                "t": [1, 2, 3, 4],
+                "fwd": [True, True, True, True],
+                "bwd": [True, False, True, True],
+                "w": [1.0, 2.0, 3.0, 4.0],
+                "keep": [True, True, True, False],
+            }
+        )
+
+    def test_columns(self, df):
+        from pandasgraph import graph_with_mask
+
+        g = graph_with_mask(df, "s", "t", "fwd", "bwd", weights="w")
+        assert g.directed and g.weighted
+        dist = g.shortest_distances(_make_pairs([(0, 2), (2, 0)]))
+        assert dist["distance"].to_dict() == {(0, 2): 3.0, (2, 0): np.inf}
+
+    def test_mask(self, df):
+        from pandasgraph import graph_with_mask
+
+        g = graph_with_mask(df, "s", "t", mask=df["keep"])
+        assert set(g.nodes) == {0, 1, 2, 3}
+
+    def test_missing_column(self, df):
+        from pandasgraph import graph_with_mask
+
+        with pytest.raises(ValueError, match="not found"):
+            graph_with_mask(df, "s", "t", weights="length")
+
+
+class TestPairIndexNames:
+    def test_any_level_names(self, chain_undirected):
+        """Pairs are read by level position, their names are kept."""
+        idx = pd.MultiIndex.from_tuples([(0, 3), (0, 1), (2, 3)], names=["o", "d"])
+        pairs = pd.Series(np.inf, index=idx)
+        dist = chain_undirected.shortest_distances(pairs)
+        assert dist.index.names == ["o", "d"]
+        assert dist["distance"].to_dict() == {(0, 3): 3.0, (0, 1): 1.0, (2, 3): 1.0}
+        paths = chain_undirected.shortest_paths(pd.Series(2.0, index=idx), limit=True)
+        assert sorted(paths.index) == [(0, 1), (2, 3)]

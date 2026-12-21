@@ -1,14 +1,14 @@
 """Tests for pandasgraph.topology module."""
 
-import numpy as np
-import pandas as pd
-import geopandas as gpd
-import pytest
 import warnings
 
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pytest
 from shapely.geometry import LineString, MultiLineString, Point
 
-from pandasgraph.topology import szudzik_pairing, first_last_points, topology
+from pandasgraph.topology import first_last_points, szudzik_pairing, topology
 
 
 class TestSzudzikPairing:
@@ -157,7 +157,12 @@ class TestFirstLastPointsIndex:
         result = first_last_points(lines)
         assert result["geomid"].tolist() == [7, 7, 7, 7, 8, 8]
         assert result[["x", "y"]].values.tolist() == [
-            [0, 0], [1, 0], [5, 5], [6, 5], [9, 9], [9, 8]
+            [0, 0],
+            [1, 0],
+            [5, 5],
+            [6, 5],
+            [9, 9],
+            [9, 8],
         ]
 
 
