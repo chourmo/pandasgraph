@@ -20,10 +20,20 @@ if TYPE_CHECKING:
 
 
 def first_last_points(lines: gpd.GeoSeries, position: bool = False) -> pd.DataFrame:
-    """Return the first and last points of each line, in the order of lines.
+    """First and last points of each line, in the order of lines.
 
-    Columns are geomid (the line's index label), x and y, and type ("first" or
-    "last") if position is True.
+    Parameters
+    ----------
+    lines : geopandas.GeoSeries
+        LineStrings.
+    position : bool
+        If True, add a column type, "first" or "last".
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns geomid (the line's index label), x and y, and type if
+        `position` is True.
     """
     # coordinates by position: lines sharing an index label stay apart
     coords = lines.reset_index(drop=True).get_coordinates()
@@ -75,21 +85,32 @@ def check_lines(lines: gpd.GeoSeries) -> None:
 def topology(
     gdf: gpd.GeoSeries, tolerance: int | float = 1
 ) -> tuple[pd.Series, pd.Series]:
-    """
-    Return two Series of source and target node ids for a GeoSeries of
-    LineStrings, from their first and last points.
+    """Source and target node ids of LineStrings, from their first and
+    last points.
 
     Points within tolerance of each other share the same node, and so do
     points joined by a chain of such points.
 
-    Args:
-        gdf : GeoSeries of LineStrings
-        tolerance : distance tolerance for snapping nodes together, in the
-            units of the coordinates (degrees in a geographic CRS)
+    Parameters
+    ----------
+    gdf : geopandas.GeoSeries
+        LineStrings.
+    tolerance : float
+        Distance tolerance for snapping nodes together, in the units of the
+        coordinates (degrees in a geographic CRS, with a warning).
 
-    Returns:
-        Source and target Series of node ids aligned to gdf index, ids
-        numbered from 0 in the order of lines
+    Returns
+    -------
+    source, target : pandas.Series
+        Node ids with the index of `gdf`, numbered from 0 in the order of
+        lines.
+
+    Raises
+    ------
+    TypeError
+        If a geometry is not a LineString.
+    ValueError
+        If a LineString is empty.
     """
 
     check_lines(gdf)

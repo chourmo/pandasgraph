@@ -19,3 +19,10 @@ def csr_to_source_target(csr: ss.csr_array) -> tuple[np.ndarray, np.ndarray]:
     source = np.repeat(np.arange(csr.shape[0], dtype=np.int64), np.diff(csr.indptr))
     target = csr.indices.astype(np.int64, copy=False)
     return source, target
+
+
+def check_direction(direction: str) -> str:
+    """direction, if it is "to" or "from" """
+    if direction not in ("to", "from"):
+        raise ValueError(f"direction must be 'to' or 'from', not {direction!r}")
+    return direction

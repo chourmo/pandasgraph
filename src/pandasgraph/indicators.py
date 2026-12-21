@@ -6,7 +6,6 @@ built from the source and target columns."""
 
 import pandas as pd
 
-from pandasgraph._deprecation import deprecated, keyword_only
 from pandasgraph.pandasgraph import PandasGraph
 
 
@@ -21,7 +20,6 @@ def _graph(
     return PandasGraph(df[source], df[target])
 
 
-@keyword_only(3, "graph")
 def components(
     df: pd.DataFrame,
     source: str,
@@ -31,13 +29,20 @@ def components(
 ) -> pd.Series:
     """Weakly connected component id of each edge.
 
-    Arguments:
-        df : edges
-        source, target : node id columns; target is only needed without graph
-        graph : graph of the edges, built from source and target if None
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Edges.
+    source, target : str
+        Node id columns; `target` is only needed without `graph`.
+    graph : PandasGraph, optional
+        Graph of the edges, built from `source` and `target` if None.
 
-    Returns:
-        Series aligned on df with the component id of each edge"""
+    Returns
+    -------
+    pandas.Series
+        The component id of each edge, with the index of `df`.
+    """
     graph = _graph(df, source, target, graph)
     # weakly connected components: a directed graph is read as undirected
     df_comp = graph.components()
@@ -51,7 +56,6 @@ def components(
     return res["_comp"]
 
 
-@keyword_only(3, "graph", "comp_size")
 def filter_components(
     df: pd.DataFrame,
     source: str,
@@ -59,21 +63,26 @@ def filter_components(
     *,
     graph: PandasGraph | None = None,
     min_size: int | None = None,
-    comp_size: int | None = None,
 ) -> pd.DataFrame:
     """Keep the edges of the components with at least min_size nodes.
 
-    Arguments:
-        df : edges
-        source, target : node id columns
-        graph : graph of the edges, built from source and target if None
-        min_size : minimum number of nodes of a component; None (default)
-            keeps the largest component only
-        comp_size : deprecated, comp_size=0 is min_size=None
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Edges.
+    source, target : str
+        Node id columns.
+    graph : PandasGraph, optional
+        Graph of the edges, built from `source` and `target` if None.
+    min_size : int, optional
+        Minimum number of nodes of a component; None (default) keeps the
+        largest component only.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The rows of `df` kept.
     """
-    if comp_size is not None:
-        deprecated("filter_components: comp_size is replaced by min_size")
-        min_size = None if comp_size == 0 else comp_size
     graph = _graph(df, source, target, graph)
     nodes = graph.components()
     counts = nodes.value_counts()
@@ -87,7 +96,6 @@ def filter_components(
     return df.loc[df[source].isin(kept)]
 
 
-@keyword_only(3, "graph", "suffix")
 def undirected_degrees(
     df: pd.DataFrame,
     source: str,
@@ -98,9 +106,23 @@ def undirected_degrees(
 ) -> pd.DataFrame:
     """Degrees of the source and target nodes of each edge.
 
-    Returns:
-        DataFrame with the index of df, and 2 columns named by adding suffix
-        to the source and target column names"""
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Edges.
+    source, target : str
+        Node id columns.
+    graph : PandasGraph, optional
+        Graph of the edges, built from `source` and `target` if None.
+    suffix : str
+        Added to the source and target column names to name the result
+        columns.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The index of `df`, and 2 columns of degrees.
+    """
     deg = _graph(df, source, target, graph).degree()
 
     res = pd.merge(
@@ -121,29 +143,36 @@ def undirected_degrees(
 def is_deadend(
     df: pd.DataFrame,
     source: str,
-    target: str | None = None,
+    target: str,
     *,
     graph: PandasGraph | None = None,
 ) -> pd.Series:
     """Boolean mask of the edges touching a node of degree 1.
 
-    Arguments:
-        df : edges
-        source, target : node id columns
-        graph : graph of the edges, built from source and target if None
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Edges.
+    source, target : str
+        Node id columns.
+    graph : PandasGraph, optional
+        Graph of the edges, built from `source` and `target` if None.
 
-    The 0.x form is_deadend(sources, targets, graph), with Series of node ids,
-    is deprecated."""
-    if isinstance(df, pd.Series):
-        deprecated(
-            "is_deadend(sources, targets, graph) is replaced by "
-            "is_deadend(df, source, target, graph=graph)"
+    Returns
+    -------
+    pandas.Series
+        Booleans with the index of `df`.
+
+    Raises
+    ------
+    TypeError
+        If `df` is not a DataFrame.
+    """
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError(
+            "is_deadend takes a DataFrame of edges and the names of its source "
+            "and target columns"
         )
-        sources, targets, graph = df, source, target
-        deg = graph.degree()
-        ends = deg.index[deg.to_numpy() == 1]
-        return sources.isin(ends) | targets.isin(ends)
-
     deg = _graph(df, source, target, graph).degree()
     ends = deg.index[deg.to_numpy() == 1]
     return df[source].isin(ends) | df[target].isin(ends)

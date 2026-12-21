@@ -538,10 +538,6 @@ class TestLimit:
         with pytest.raises(TypeError, match="MultiIndex"):
             chain_undirected.shortest_distances([(0, 3)])
 
-    def test_limit_true_refused(self, chain_undirected):
-        with pytest.raises(ValueError, match="limit=True is replaced"):
-            chain_undirected.shortest_distances(_make_pairs([(0, 3)]), limit=True)
-
     def test_no_limit_keeps_unreachable_distances(self, disconnected):
         dist = disconnected.shortest_distances(_make_pairs([(0, 2)]))
         assert dist.loc[(0, 2), "cost"] == np.inf

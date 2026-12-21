@@ -9,10 +9,10 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
-from pandasgraph._deprecation import direction_of, keyword_only
 from pandasgraph._warnings import warn
 from pandasgraph.pandasgraph import PandasGraph
 from pandasgraph.topology import check_lines, topology
+from pandasgraph.utils import check_direction
 
 
 def _geoseries(points: gpd.GeoSeries | gpd.GeoDataFrame) -> gpd.GeoSeries:
@@ -67,14 +67,33 @@ class GeoPandasGraph(PandasGraph):
     """A PandasGraph whose nodes have coordinates, in a projected CRS.
 
     Points (stops, addresses...) are snapped to their nearest node to start
-    searches from them.
+    searches from them. Needs geopandas and shapely.
 
-    Attributes, besides those of PandasGraph:
-        crs : CRS of the node coordinates, never geographic
-        node_points : GeoSeries of node Points, node ids as index
+    Parameters
+    ----------
+    sources, targets, forward, backward, weights, reverse_weights, directed
+        As in `PandasGraph`.
+    node_points : geopandas.GeoSeries
+        Points with node ids as index. Every node needs a point, other points
+        are ignored.
+
+    Attributes
+    ----------
+    crs : pyproj.CRS
+        CRS of the node coordinates, never geographic.
+    node_points : geopandas.GeoSeries
+        Node Points, node ids as index.
+
+    Raises
+    ------
+    ValueError
+        If the CRS of `node_points` is geographic.
+
+    See Also
+    --------
+    GeoPandasGraph.from_lines : The graph of a GeoDataFrame of lines.
     """
 
-    @keyword_only(3, "node_points", "forward", "backward", "weights", "reverse_weights")
     def __init__(
         self,
         sources: pd.Series,
@@ -87,11 +106,6 @@ class GeoPandasGraph(PandasGraph):
         reverse_weights: pd.Series | None = None,
         directed: bool | None = None,
     ):
-        """Create a GeoPandasGraph: the arguments of PandasGraph, and
-        node_points, a GeoSeries of Points with node ids as index. Every
-        node needs a point, other points are ignored.
-
-        Raise a ValueError if the CRS of node_points is geographic."""
         points = _geoseries(node_points)
         _check_crs(points.crs)
         if points.index.has_duplicates:
@@ -121,16 +135,6 @@ class GeoPandasGraph(PandasGraph):
         self._xy = shapely.get_coordinates(geoms)
 
     @classmethod
-    @keyword_only(
-        4,
-        "weights",
-        "reverse_weights",
-        "forward",
-        "backward",
-        "directed",
-        "tolerance",
-        "mask",
-    )
     def from_lines(
         cls,
         lines: gpd.GeoDataFrame,
@@ -148,23 +152,41 @@ class GeoPandasGraph(PandasGraph):
         """Create a GeoPandasGraph from a GeoDataFrame of LineStrings, one
         row per edge.
 
-        Arguments, each a column name, a Series with the index of lines or an
-        array, or None:
-            source, target : node ids of the first and last point of each
-                line. With both None, they are computed by topology
-            weights, reverse_weights, forward, backward : as in PandasGraph
-            directed : if True, each line is a one-way arc from source to
-                target, instead of forward and backward
-            tolerance : with source and target None, the tolerance of
-                topology, 1 by default
-            mask : boolean, keep only these lines
+        Each of `source`, `target`, `weights`, `reverse_weights`, `forward`,
+        `backward` and `mask` is a column name, a Series with the index of
+        `lines` or an array, or None.
 
-        A node's point is the first or last point of the first line that
-        has it, sources first. Arcs with a NaN or infinite weight are
-        dropped, and so are lines left without any arc: points are then
-        only snapped to nodes that lead somewhere.
+        A node's point is the first or last point of the first line that has
+        it, sources first. Arcs with a NaN or infinite weight are dropped, and
+        so are lines left without any arc: points are then only snapped to
+        nodes that lead somewhere.
 
-        Raise a ValueError if the CRS of lines is geographic.
+        Parameters
+        ----------
+        lines : geopandas.GeoDataFrame
+            LineStrings, one per edge.
+        source, target : str, pandas.Series or numpy.ndarray, optional
+            Node ids of the first and last point of each line. With both None,
+            they are computed by `topology`.
+        weights, reverse_weights, forward, backward : optional
+            As in `PandasGraph`.
+        directed : bool
+            If True, each line is a one-way arc from source to target, instead
+            of `forward` and `backward`.
+        tolerance : float, optional
+            With `source` and `target` None, the tolerance of `topology`, 1 by
+            default.
+        mask : str, pandas.Series or numpy.ndarray, optional
+            Booleans, keep only these lines.
+
+        Returns
+        -------
+        GeoPandasGraph
+
+        Raises
+        ------
+        ValueError
+            If the CRS of `lines` is geographic.
         """
         if not isinstance(lines, gpd.GeoDataFrame):
             raise TypeError("lines must be a GeoDataFrame")
@@ -252,14 +274,25 @@ class GeoPandasGraph(PandasGraph):
     @property
     def node_points(self) -> gpd.GeoSeries:
         """Points of the nodes, node ids as index, without multigraph dummy
-        nodes"""
+        nodes."""
         return gpd.GeoSeries.from_xy(
             self._xy[:, 0], self._xy[:, 1], index=self.nodes, crs=self.crs
         )
 
     def to_geodataframe(self, values: pd.Series | pd.DataFrame) -> gpd.GeoDataFrame:
-        """values with the point of their node as geometry: values are
-        indexed by node ids, or by a MultiIndex whose last level is node ids"""
+        """Values with the point of their node as geometry.
+
+        Parameters
+        ----------
+        values : pandas.Series or pandas.DataFrame
+            Indexed by node ids, or by a MultiIndex whose last level is node
+            ids.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            `values` with a geometry column of node Points.
+        """
         frame = values.to_frame() if isinstance(values, pd.Series) else values.copy()
         ids = values.index.get_level_values(-1).to_numpy()
         if len(ids) == 0:
@@ -312,7 +345,6 @@ class GeoPandasGraph(PandasGraph):
             distance[rows] = d[ok]
         return node, distance
 
-    @keyword_only(2, "max_distance")
     def snap(
         self,
         points: gpd.GeoSeries | gpd.GeoDataFrame,
@@ -324,10 +356,18 @@ class GeoPandasGraph(PandasGraph):
         Points are projected to the CRS of the graph if both have one.
         Missing or empty points are not snapped.
 
-        Returns:
-            DataFrame with the index of points, columns node (Int64 for
-            integer ids, NA if no node within max_distance) and distance
-            (NaN if none)
+        Parameters
+        ----------
+        points : geopandas.GeoSeries or geopandas.GeoDataFrame
+            Points.
+        max_distance : float
+            Maximum distance from a point to its node.
+
+        Returns
+        -------
+        pandas.DataFrame
+            The index of `points`, columns node (Int64 for integer ids, NA if
+            no node within `max_distance`) and distance (NaN if none).
         """
         geoms = _geoseries(points)
         node, distance = self._snap_internal(geoms, max_distance)
@@ -346,16 +386,6 @@ class GeoPandasGraph(PandasGraph):
     # ----------------------------------------------------------------------------------
     # Reach from points
 
-    @keyword_only(
-        2,
-        "costs",
-        "limit",
-        "max_snap",
-        "snap_speed",
-        "group",
-        "chunk_size",
-        "reverse",
-    )
     def reach_points(
         self,
         points: gpd.GeoSeries | gpd.GeoDataFrame,
@@ -367,33 +397,44 @@ class GeoPandasGraph(PandasGraph):
         snap_speed: float | None = None,
         group: str | pd.Series | np.ndarray | None = None,
         chunk_size: int | None = None,
-        reverse: bool | None = None,
     ) -> gpd.GeoDataFrame:
-        """Nodes reached from points left at costs: each point is snapped to
-        its nearest node, then reach.
+        """Nodes reached from points left at costs.
 
-        Arguments:
-            points : GeoSeries or GeoDataFrame of Points
-            costs : cost of each point (finite, >= 0): one value, a column
-                name, a Series with the index of points, or an array
-            limit : None for no limit, or the maximum cost of a node
-            direction : "to" (default) for costs from the points to each
-                node, "from" for costs from each node to the points, such as
-                the time to the nearest equipment on a directed graph
-            max_snap : maximum distance from a point to its node, points
-                further from any node are ignored
-            snap_speed : the start cost of a point adds its distance to its
-                node divided by snap_speed. None: no cost to snap
-            group : one search per group: a column name, a Series with the
-                index of points, or an array. None: a single search
-            chunk_size : number of groups computed at once
-            reverse : deprecated, reverse=True is direction="from"
+        Each point is snapped to its nearest node, then searched from as in
+        `PandasGraph.reach`.
 
-        Returns:
-            GeoDataFrame with columns [group,] node, cost and the node Point,
-            ordered by group, in order of first appearance, then node id.
+        Parameters
+        ----------
+        points : geopandas.GeoSeries or geopandas.GeoDataFrame
+            Points.
+        costs : float, str, pandas.Series or numpy.ndarray
+            Cost of each point (finite, >= 0): one value, a column name, a
+            Series with the index of `points`, or an array.
+        limit : float, optional
+            None for no limit, or the maximum cost of a node.
+        direction : {"to", "from"}
+            "to" (default) for costs from the points to each node, "from" for
+            costs from each node to the points, such as the time to the
+            nearest equipment on a directed graph.
+        max_snap : float
+            Maximum distance from a point to its node, points further from
+            any node are ignored.
+        snap_speed : float, optional
+            The start cost of a point adds its distance to its node divided by
+            `snap_speed`. None: no cost to snap.
+        group : str, pandas.Series or numpy.ndarray, optional
+            One search per group: a column name, a Series with the index of
+            `points`, or an array. None: a single search.
+        chunk_size : int, optional
+            Number of groups computed at once.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            Columns [group,] node, cost and the node Point, ordered by group,
+            in order of first appearance, then node id.
         """
-        direction = direction_of(direction, reverse)
+        direction = check_direction(direction)
         geoms = _geoseries(points)
         start = _values(points, costs, "costs").astype(float)
         node, distance = self._snap_internal(geoms, max_snap)
@@ -417,7 +458,6 @@ class GeoPandasGraph(PandasGraph):
         )
         return self.to_geodataframe(res).reset_index()
 
-    @keyword_only(3, "max_snap", "snap_speed", "chunk_size", "reverse")
     def points_reach_table(
         self,
         points: gpd.GeoSeries | gpd.GeoDataFrame,
@@ -427,18 +467,32 @@ class GeoPandasGraph(PandasGraph):
         max_snap: float = np.inf,
         snap_speed: float | None = None,
         chunk_size: int | None = None,
-        reverse: bool | None = None,
     ) -> "PointReachTable":
         """Costs from each point to the nodes it reaches within limit, snap
         included, to be combined many times with point costs by
-        PointReachTable.combine. Points are labelled by their index.
-        direction: "from" for costs from each node to the points, as in
-        reach_points; reverse is deprecated"""
+        `PointReachTable.combine`.
+
+        Parameters
+        ----------
+        points : geopandas.GeoSeries or geopandas.GeoDataFrame
+            Points, labelled by their index.
+        limit : float or None
+            Maximum cost stored, snap included, None for no limit.
+        direction : {"to", "from"}
+            "from" for costs from each node to the points, as in
+            `reach_points`.
+        max_snap, snap_speed, chunk_size : optional
+            As in `reach_points`.
+
+        Returns
+        -------
+        PointReachTable
+        """
         return PointReachTable(
             self,
             points,
             limit,
-            direction=direction_of(direction, reverse),
+            direction=check_direction(direction),
             max_snap=max_snap,
             snap_speed=snap_speed,
             chunk_size=chunk_size,
@@ -447,7 +501,6 @@ class GeoPandasGraph(PandasGraph):
     # ----------------------------------------------------------------------------------
     # Aggregate from points
 
-    @keyword_only(4, "max_snap")
     def aggregate_points(
         self,
         points: gpd.GeoDataFrame,
@@ -458,20 +511,30 @@ class GeoPandasGraph(PandasGraph):
         **kwargs,
     ) -> gpd.GeoDataFrame:
         """Aggregate, for every node, the values of the points whose node is
-        within distance: each point is snapped to its nearest node, then
-        aggregate.
+        within distance.
 
-        Arguments:
-            points : GeoDataFrame of Points
-            values : column name, or list of column names, of points
-            distance : maximum distance, or a list of distances
-            max_snap : maximum distance from a point to its node, points
-                further from any node are ignored, with a warning
-            kwargs : agg, decay, direction, engine... of aggregate
+        Each point is snapped to its nearest node, then aggregated as in
+        `PandasGraph.aggregate`.
 
-        Returns:
-            GeoDataFrame with columns node, one column per value column, named
-            "{column}_{distance}" for a list of distances, and the node Point
+        Parameters
+        ----------
+        points : geopandas.GeoDataFrame
+            Points.
+        values : str or list of str
+            Column name, or list of column names, of `points`.
+        distance : float or list of float
+            Maximum distance, or a list of distances.
+        max_snap : float
+            Maximum distance from a point to its node, points further from
+            any node are ignored, with a warning.
+        **kwargs
+            agg, decay, direction, engine... of `PandasGraph.aggregate`.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            Columns node, one column per value column, named
+            "{column}_{distance}" for a list of distances, and the node Point.
         """
         if not isinstance(points, gpd.GeoDataFrame):
             raise TypeError("points must be a GeoDataFrame")
@@ -502,19 +565,31 @@ class PointReachTable:
     """Costs from points to the nodes they reach within a limit, snap to
     their nearest node included.
 
-    Built by GeoPandasGraph.points_reach_table: one ReachTable row per
+    Built by `GeoPandasGraph.points_reach_table`: one `ReachTable` row per
     distinct node of the points.
 
-    Attributes:
-        graph : the GeoPandasGraph
-        labels : pd.Index of the point labels
-        table : ReachTable from the distinct nodes of the points
-        point_node : row of each point in table, -1 if the point has no node
-            within max_snap, or a snap cost above limit
-        point_snap : snap cost of each point, inf if it has no row
+    Parameters
+    ----------
+    graph : GeoPandasGraph
+        The graph searched.
+    points, limit, direction, max_snap, snap_speed, chunk_size
+        As in `GeoPandasGraph.points_reach_table`.
+
+    Attributes
+    ----------
+    graph : GeoPandasGraph
+        The graph searched.
+    labels : pandas.Index
+        Point labels.
+    table : ReachTable
+        Costs from the distinct nodes of the points.
+    point_node : numpy.ndarray
+        Row of each point in `table`, -1 if the point has no node within
+        `max_snap`, or a snap cost above `limit`.
+    point_snap : numpy.ndarray
+        Snap cost of each point, inf if it has no row.
     """
 
-    @keyword_only(4, "max_snap", "snap_speed", "chunk_size", "reverse")
     def __init__(
         self,
         graph: GeoPandasGraph,
@@ -525,7 +600,6 @@ class PointReachTable:
         max_snap: float = np.inf,
         snap_speed: float | None = None,
         chunk_size: int | None = None,
-        reverse: bool | None = None,
     ):
         geoms = _geoseries(points)
         if geoms.index.has_duplicates:
@@ -541,7 +615,7 @@ class PointReachTable:
         self.table = graph.reach_table(
             graph._external_map[nodes],
             limit,
-            direction=direction_of(direction, reverse),
+            direction=check_direction(direction),
             chunk_size=chunk_size,
         )
         self.point_node = np.full(len(node), -1, dtype=np.int64)
@@ -550,13 +624,13 @@ class PointReachTable:
 
     @property
     def limit(self) -> float:
-        """Maximum cost stored, snap included"""
+        """Maximum cost stored, snap included."""
         return self.table.limit
 
     @property
     def direction(self) -> str:
-        """'to' for costs from the points to the nodes, 'from' for costs from
-        the nodes to the points"""
+        """ "to" for costs from the points to the nodes, "from" for costs from
+        the nodes to the points."""
         return self.table.direction
 
     def __len__(self) -> int:
@@ -571,10 +645,9 @@ class PointReachTable:
 
     @property
     def nbytes(self) -> int:
-        """Memory used by the table and the point arrays"""
+        """Memory used by the table and the point arrays, in bytes."""
         return self.table.nbytes + self.point_node.nbytes + self.point_snap.nbytes
 
-    @keyword_only(2, "costs", "limit", "cap", "group")
     def combine(
         self,
         labels: pd.Index | np.ndarray | list,
@@ -591,18 +664,30 @@ class PointReachTable:
         table costs are within cap, and the total within limit. Labels not in
         the table, and points without a node, are ignored.
 
-        Arguments:
-            labels : point labels, repeated as needed
-            costs : cost of each label (finite, >= 0), or one for all
-            limit : None for no limit, or the maximum cost of a node
-            cap : maximum cost from a point, snap included, by default the
-                table limit. Above the table limit, raise a ValueError
-            group : one search per group, a group per label. None: a single
-                search
+        Parameters
+        ----------
+        labels : list, numpy.ndarray or pandas.Index
+            Point labels, repeated as needed.
+        costs : float, numpy.ndarray or pandas.Series
+            Cost of each label (finite, >= 0), or one for all.
+        limit : float, optional
+            None for no limit, or the maximum cost of a node.
+        cap : float, optional
+            Maximum cost from a point, snap included, by default the table
+            limit.
+        group : numpy.ndarray or pandas.Series, optional
+            One search per group, a group per label. None: a single search.
 
-        Returns:
-            Series "cost" indexed by node ids, or by (group, node) ids, ordered
-            by group, in order of first appearance, then by node id.
+        Returns
+        -------
+        pandas.Series
+            Series "cost" indexed by node ids, or by (group, node) ids,
+            ordered by group, in order of first appearance, then by node id.
+
+        Raises
+        ------
+        ValueError
+            If `cap` is above the table limit.
         """
         limit = PandasGraph._limit(limit)
         cap = self.limit if cap is None else float(cap)

@@ -615,58 +615,46 @@ class TestTextIds:
 
 
 # -------------------------------------------------------------------------------------
-# 0.x forms, deprecated in 0.16
+# 0.x forms, removed in 1.0
 
 
-def _warns(match: str):
-    from pandasgraph import PandasGraphDeprecationWarning
-
-    return pytest.warns(PandasGraphDeprecationWarning, match=match)
-
-
-class TestDeprecated:
+class TestRemoved:
     def test_constructor_positional(self):
         points = gpd.GeoSeries([Point(0, 0), Point(1, 0)], index=[0, 1], crs=CRS)
-        with _warns("give node_points by keyword"):
-            g = GeoPandasGraph(pd.Series([0]), pd.Series([1]), points)
-        assert g.node_points.index.tolist() == [0, 1]
+        with pytest.raises(TypeError, match="positional"):
+            GeoPandasGraph(pd.Series([0]), pd.Series([1]), points)
 
     def test_from_lines_positional(self):
         lines = _chain_lines(t=[10.0, 20.0, 30.0])
-        with _warns("give weights by keyword"):
-            g = GeoPandasGraph.from_lines(lines, "from", "to", "t")
-        assert g.weighted
+        with pytest.raises(TypeError, match="positional"):
+            GeoPandasGraph.from_lines(lines, "from", "to", "t")
 
     def test_snap_positional(self, chain):
         points = gpd.GeoSeries([Point(0, 50)], crs=CRS)
-        with _warns("give max_distance by keyword"):
-            res = chain.snap(points, 40)
-        assert res["node"].isna().all()
+        with pytest.raises(TypeError, match="positional"):
+            chain.snap(points, 40)
 
     def test_reach_points_positional_costs(self, chain):
         points = gpd.GeoSeries([Point(0, 0)], crs=CRS)
-        with _warns("give costs by keyword"):
-            res = chain.reach_points(points, [5.0], limit=20)
-        assert res[["node", "cost"]].to_dict("list") == {
-            "node": [0, 1],
-            "cost": [5.0, 15.0],
-        }
+        with pytest.raises(TypeError, match="positional"):
+            chain.reach_points(points, [5.0], limit=20)
 
     def test_reverse(self):
         lines = _chain_lines(t=[10.0, 20.0, 30.0])
         one_way = GeoPandasGraph.from_lines(lines, weights="t", directed=True)
         stops = gpd.GeoSeries([Point(300, 0)], index=["s"], crs=CRS)
-        expected = one_way.reach_points(stops, direction="from")
-        with _warns("reverse is replaced by direction"):
-            res = one_way.reach_points(stops, reverse=True)
-        pd.testing.assert_frame_equal(res, expected)
-        with _warns("reverse is replaced by direction"):
-            table = one_way.points_reach_table(stops, 100, reverse=True)
-        assert table.direction == "from"
+        with pytest.raises(TypeError, match="reverse"):
+            one_way.reach_points(stops, reverse=True)
+        with pytest.raises(TypeError, match="reverse"):
+            one_way.points_reach_table(stops, 100, reverse=True)
+
+    def test_invalid_direction(self, chain):
+        stops = gpd.GeoSeries([Point(0, 0)], crs=CRS)
+        with pytest.raises(ValueError, match="direction must be"):
+            chain.reach_points(stops, direction="back")
 
     def test_combine_positional_costs(self, chain):
         points = gpd.GeoSeries([Point(0, 0)], index=["a"], crs=CRS)
         table = chain.points_reach_table(points, 100)
-        with _warns("give costs, limit by keyword"):
-            res = table.combine(["a"], [5.0], 20)
-        assert res.to_dict() == {0: 5.0, 1: 15.0}
+        with pytest.raises(TypeError, match="positional"):
+            table.combine(["a"], [5.0], 20)

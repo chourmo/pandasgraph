@@ -12,7 +12,7 @@ The package is published on the `urbandev` channel of prefix.dev:
 pixi add --channel https://prefix.dev/urbandev pandasgraph
 ```
 
-The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does not import geopandas. `GeoPandasGraph` also needs geopandas and shapely, imported on first use. Add them to your environment (`pixi add geopandas`), or install the `geo` extra with pip (`pandasgraph[geo]`). `aggregate(..., engine="pandana")` needs pandana, AGPL-3.0: `pixi add pandana`, or the `pandana` extra with pip. The conda package does not install them, but constrains their versions.
+pandasgraph needs Python 3.12 or later. The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does not import geopandas. `GeoPandasGraph` also needs geopandas and shapely, imported on first use. Add them to your environment (`pixi add geopandas`), or install the `geo` extra with pip (`pandasgraph[geo]`). `aggregate(..., engine="pandana")` needs pandana, AGPL-3.0: `pixi add pandana`, or the `pandana` extra with pip. The conda package does not install them, but constrains their versions.
 
 ## Building a graph
 
@@ -293,23 +293,27 @@ These functions take a DataFrame of edges and its source and target columns. The
 - `filter_components(df, "source", "target", min_size=...)`: keep the edges of the components with at least `min_size` nodes. With the default `min_size=None`, keep the largest component only.
 - `merge_chains(df, "source", "target")`: group edges forming chains without branches, joined at nodes of degree 2. For each edge, returns the chain `id`, its position `pos` in the chain, and `reversed`, true when the edge must be reversed to follow the chain. Chains start at a branch: an isolated path without any branch is not merged.
 
-## Upgrading to 1.0
+## Versioning and upgrading from 0.x
 
-pandasgraph 0.16 introduces the 1.0 API, and keeps the 0.x forms with a `PandasGraphDeprecationWarning`, a `DeprecationWarning`; 1.0 removes them. To find them, turn the warning into an error in your tests, for example with pytest:
+From 1.0, pandasgraph follows semantic versioning: a 1.x version does not break the API. A name or argument to be removed is first deprecated with a `PandasGraphDeprecationWarning`, a `DeprecationWarning`, and removed in the next major version. To find deprecated forms in your code, turn the warning into an error in your tests, for example with pytest:
 
 ```toml
 [tool.pytest.ini_options]
 filterwarnings = ["error::pandasgraph.PandasGraphDeprecationWarning"]
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) for each change and its replacement.
+pandasgraph 1.0 removes the 0.x forms deprecated in 0.16. To upgrade from 0.15 or earlier, first upgrade to 0.16 with the filter above, replace what fails, then upgrade to 1.0. See [CHANGELOG.md](CHANGELOG.md) for each change and its replacement.
 
 ## Development
 
 ```bash
-pixi run test
-pixi run lint    # ruff check, `pixi run format` to format
+pixi run test                    # tests, and the examples of the docstrings
+pixi run -e oldest python -m pytest   # with the oldest supported versions
+pixi run lint                    # ruff check, `pixi run format` to format
+pixi run -e docs docs            # documentation, in docs/_build/html
 ```
+
+Docstrings follow the [numpydoc](https://numpydoc.readthedocs.io/en/latest/format.html) format; the documentation build checks their parameters. The package ships type hints (`py.typed`).
 
 ## License
 

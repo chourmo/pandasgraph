@@ -8,7 +8,7 @@ importing pandasgraph does not import geopandas.
 import importlib
 from importlib.util import find_spec
 
-from pandasgraph._deprecation import PandasGraphDeprecationWarning, deprecated
+from pandasgraph._deprecation import PandasGraphDeprecationWarning
 from pandasgraph.indicators import (
     components,
     filter_components,
@@ -22,20 +22,8 @@ from pandasgraph.topology import first_last_points, topology
 # names of the optional geo module, imported on first access
 _GEO_NAMES = ("GeoPandasGraph", "PointReachTable")
 
-# deprecated names: their module; MergeIds and graph_with_mask warn when
-# called, szudzik_pairing when accessed
-_DEPRECATED = {
-    "MergeIds": "pandasgraph.merge",
-    "graph_with_mask": "pandasgraph.pandasgraph",
-    "szudzik_pairing": "pandasgraph.topology",
-}
-
 
 def __getattr__(name: str):
-    if name in _DEPRECATED:
-        if name == "szudzik_pairing":
-            deprecated("pandasgraph.szudzik_pairing leaves the public API")
-        return getattr(importlib.import_module(_DEPRECATED[name]), name)
     if name not in _GEO_NAMES:
         raise AttributeError(f"module 'pandasgraph' has no attribute {name!r}")
     try:
