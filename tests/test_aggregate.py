@@ -385,8 +385,14 @@ def test_pandana_invalid_precompute(precompute):
 def test_pandana_warns_for_small_weights():
     _pandana()
     g = PandasGraph(pd.Series([0, 1]), pd.Series([1, 2]), weights=pd.Series([0.2, 0.3]))
-    with pytest.warns(UserWarning, match="truncates"):
+    with pytest.warns(UserWarning, match="truncates") as record:
         g.aggregate(pd.Series([1.0], index=[0]), 1, engine="pandana")
+    # at the caller, not in pandasgraph
+    assert record[0].filename == __file__
+    g = PandasGraph(pd.Series([0, 1]), pd.Series([1, 2]), weights=pd.Series([0.2, 0.3]))
+    with pytest.warns(UserWarning, match="truncates") as record:
+        g.reach_k(pd.Series(0.0, index=[0]), limit=1, engine="pandana")
+    assert record[0].filename == __file__
 
 
 def test_pandana_missing(monkeypatch):

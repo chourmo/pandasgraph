@@ -497,8 +497,10 @@ def _value_points() -> gpd.GeoDataFrame:
 
 class TestAggregatePoints:
     def test_sum(self, chain):
-        with pytest.warns(UserWarning, match="1 points further than max_snap"):
+        with pytest.warns(UserWarning, match="1 points further than max_snap") as rec:
             res = chain.aggregate_points(_value_points(), "a", 30, max_snap=50)
+        # at the caller, not in pandasgraph
+        assert rec[0].filename == __file__
         assert isinstance(res, gpd.GeoDataFrame)
         assert list(res.columns) == ["node", "a", "geometry"]
         # 0 -(10)- 1 -(20)- 2 -(30)- 3: node 2 reaches 0 and 3 at 30

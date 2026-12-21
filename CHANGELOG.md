@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.1
+
+### Fixed
+
+- Warnings point at the code calling pandasgraph: the warnings of `aggregate_points` (points too far from any node), of the pandana engine (arc weights below 1) and of `topology` (geographic CRS) pointed inside pandasgraph when called through a decorated method or another function.
+
 ## 0.16.0
 
 0.16 introduces the API of pandasgraph 1.0. The 0.x forms still work, with a `PandasGraphDeprecationWarning` (a `DeprecationWarning`, exported by `pandasgraph`); 1.0 removes them. To find them in your code, turn the warning into an error in your tests:

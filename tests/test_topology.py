@@ -211,8 +211,9 @@ class TestTopologySnapping:
     def test_geographic_crs(self):
         """A 3 km line in degrees keeps two nodes, with a warning."""
         lines = gpd.GeoSeries([LineString([(5.40, 43.30), (5.43, 43.30)])], crs=4326)
-        with pytest.warns(UserWarning, match="Geographic CRS"):
+        with pytest.warns(UserWarning, match="Geographic CRS") as record:
             sources, targets = topology(lines, tolerance=0.0001)
+        assert record[0].filename == __file__
         assert sources.iloc[0] != targets.iloc[0]
 
     def test_projected_crs_no_warning(self):

@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import os
 import sys
-import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import scipy.sparse as ss
 import scipy.sparse.csgraph as sc
+
+from pandasgraph._warnings import warn
 
 if TYPE_CHECKING:
     from pandasgraph.pandasgraph import PandasGraph
@@ -344,10 +345,9 @@ def _pandana_network(graph: PandasGraph, direction: str, precompute: float | Non
     n = arcs.shape[0]
     positive = arcs.data[arcs.data > 0]
     if len(positive) and np.median(positive) < 1:
-        warnings.warn(
+        warn(
             "pandana truncates each arc weight to 0.001: with weights below 1, "
-            "distances lose precision, use smaller units (seconds, meters)",
-            stacklevel=4,
+            "distances lose precision, use smaller units (seconds, meters)"
         )
     # coordinates are not used by aggregations: one point per internal node
     x = pd.Series(np.arange(n, dtype=np.float64))
