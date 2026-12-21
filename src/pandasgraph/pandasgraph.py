@@ -70,8 +70,9 @@ class PandasGraph:
     ):
         """Create a PandasGraph instance, all Series must have the same length
         Arguments :
-            - sources : pd.Series of integers, as node id values
-            - targets : pd.Series of integers, as node id values
+            - sources : pd.Series of node ids: integers of any size and
+              sign, text..., without missing values
+            - targets : pd.Series of node ids
             - forward, backward : Optional Series of booleans, true if the arc
               can be travelled from source to target, and from target to
               source; missing values are False. Give both for a directed
@@ -125,16 +126,6 @@ class PandasGraph:
         if len(_s) == 0:
             raise ValueError("A graph needs at least one arc that can be travelled")
 
-        # convert multigraph to monograph and dummy nodes
-        _s, _t, _w, multi = self._expand_multi(_s, _t, _w)
-        self.multigraph = multi is not None
-        self._multinodes = multi
-
-        # create mappings from and to internal arrays
-
-        self._external_map = self._make_external_map(_s, _t)
-        self._internal_map = self._make_internal_map(self._external_map)
-
         # only the weights of the arcs kept: a one-way edge may have no
         # reverse weight
         data = _w.to_numpy(dtype=np.float64, na_value=np.nan)
@@ -145,11 +136,24 @@ class PandasGraph:
         if (data < 0).any():
             raise ValueError("Weights must be non-negative")
 
-        rows = self.to_internal(_s)
-        cols = self.to_internal(_t)
+        # node ids numbered from 0, in order of first appearance
+        m = len(_s)
+        codes, uniques = pd.factorize(pd.concat([_s, _t], ignore_index=True))
+        n = len(uniques)
 
-        s = max(rows.max(), cols.max()) + 1
-        self.G = ss.csr_array((data, (rows, cols)), shape=(s, s))
+        # parallel arcs go through dummy nodes, numbered after the real ones
+        rows, cols, data, dummy_sources = self._expand_multi(
+            codes[:m], codes[m:], data, n
+        )
+        self.multigraph = dummy_sources is not None
+        self._dummy_sources = dummy_sources
+
+        # internal index -> node id, and node id -> internal index
+        self._external_map = uniques.to_numpy()
+        self._internal_map = self._make_internal_map(self._external_map)
+
+        size = n if dummy_sources is None else n + len(dummy_sources)
+        self.G = ss.csr_array((data, (rows, cols)), shape=(size, size))
 
     @staticmethod
     def _column(name: str, values, length: int) -> np.ndarray:
@@ -199,18 +203,9 @@ class PandasGraph:
 
     @staticmethod
     def _check_ids(name: str, ids: pd.Series) -> None:
-        """Node ids must be non-negative integers, without missing values"""
-        if not pd.api.types.is_integer_dtype(ids.dtype):
-            raise ValueError(
-                f"Node ids must be non-negative integers, {name} has dtype "
-                f"{ids.dtype}: convert them, for example with astype('int64')"
-            )
+        """Node ids may be any values, but not missing ones"""
         if ids.isna().any():
             raise ValueError(f"Node ids must not be missing, {name} has NA")
-        # the internal map is indexed by node ids: a negative id would wrap
-        # around to the last nodes
-        if (ids < 0).any():
-            raise ValueError("Node ids must be non-negative integers")
 
     def _expand_bidi(
         self, sources, targets, forward, backward, reverse_weights, weights
@@ -233,62 +228,60 @@ class PandasGraph:
         return pd.concat([fwd_df, bwd_df], axis=0, ignore_index=True)
 
     @staticmethod
-    def _expand_multi(sources, targets, weights):
-        """
-        Expand multigraph to mono graph by adding nodes on duplicated sources-targets
+    def _expand_multi(
+        rows: np.ndarray, cols: np.ndarray, data: np.ndarray, n: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+        """Arcs of a graph without parallel arcs: each arc of a duplicated
+        (source, target) pair goes through its own dummy node,
+        source -(0)-> dummy -(weight)-> target. Dummies are numbered from n.
 
-        Source-(weight)Target arc -> Source-(0)-Dummy-(weight)-Target
-        Dummy is different for each duplicated arc
+        Returns rows, cols and data: arcs without duplicates, arcs to the
+        dummies, then arcs from the dummies; and the source of each dummy,
+        None if there are no duplicates."""
+        dup = pd.DataFrame({"s": rows, "t": cols}).duplicated(keep=False).to_numpy()
+        if not dup.any():
+            return rows, cols, data, None
 
-        Returns:
-            - new sources, targets and weights Series
-            - dummy Series mapping dummy node ids as index to their source
-              node ids, None if no duplicates
-        """
+        single = ~dup
+        dummies = np.arange(n, n + dup.sum())
+        return (
+            np.r_[rows[single], rows[dup], dummies],
+            np.r_[cols[single], dummies, cols[dup]],
+            np.r_[data[single], np.zeros(len(dummies)), data[dup]],
+            rows[dup],
+        )
 
-        max_id = max(sources.max(), targets.max()) + 1
+    # dense lookup of non-negative integer ids, used up to this many entries
+    # per node (8 bytes each); a hash lookup otherwise
+    _DENSE_IDS = 4
 
-        # find duplicated pairs
-        pairs = pd.DataFrame({"_s": sources, "_t": targets, "_w": weights})
-
-        # split duplicated and non duplicated pairs
-        mask = pairs[["_s", "_t"]].duplicated(keep=False)
-        if not mask.any():
-            return sources, targets, weights, None
-
-        dup = pairs.loc[mask].copy()
-        pairs = pairs.loc[~mask].copy()
-
-        new_ids = np.arange(max_id, max_id + len(dup))
-        start = dup.copy()
-        start["_t"] = new_ids
-        start["_w"] = 0
-
-        dup["_s"] = new_ids
-
-        dummies = pd.Series(data=start["_s"].values, index=new_ids)
-
-        results = pd.concat([pairs, start, dup], ignore_index=True)
-        return results["_s"], results["_t"], results["_w"], dummies
-
-    @staticmethod
-    def _make_external_map(source: pd.Series, target: pd.Series) -> np.ndarray:
-        """Return a numpy array mapping from external node ids to internal ids"""
-        _nodes = pd.concat([source, target], axis=0, ignore_index=True)
-        _nodes = _nodes.drop_duplicates(ignore_index=True)
-        return _nodes.to_numpy()
-
-    @staticmethod
-    def _make_internal_map(external_map: np.ndarray) -> np.ndarray:
-        """Return an array of internal indices indexed by node ids, -1 for ids
-        that are not nodes"""
-        arr = np.full(np.max(external_map) + 1, -1)
+    @classmethod
+    def _make_internal_map(cls, external_map: np.ndarray) -> np.ndarray | None:
+        """Array of internal indices indexed by node ids, -1 for ids that are
+        not nodes: for non-negative integer ids up to _DENSE_IDS times the
+        number of nodes, None otherwise"""
+        if external_map.dtype.kind not in "iu":
+            return None
+        low, high = external_map.min(), external_map.max()
+        if low < 0 or high >= cls._DENSE_IDS * len(external_map) + 1024:
+            return None
+        arr = np.full(int(high) + 1, -1, dtype=np.int64)
         arr[external_map] = np.arange(len(external_map))
         return arr
 
+    @cached_property
+    def _node_index(self) -> pd.Index:
+        """Node ids by internal index, for hash lookups"""
+        return pd.Index(self._external_map)
+
+    @property
+    def _n_real(self) -> int:
+        """Number of nodes, without multigraph dummy nodes"""
+        return len(self._external_map)
+
     @staticmethod
     def _as_array(ids) -> np.ndarray:
-        """ids as a 1D integer array: a list, tuple, Series, Index or array"""
+        """ids as a 1D array: a list, tuple, Series, Index or array"""
         if isinstance(ids, (pd.Series, pd.Index)):
             arr = ids.to_numpy()
         elif isinstance(ids, (np.ndarray, list, tuple)):
@@ -299,10 +292,6 @@ class PandasGraph:
             )
         if arr.ndim != 1:
             raise ValueError("ids must be one-dimensional")
-        if len(arr) == 0:
-            return arr.astype(np.int64)
-        if not np.issubdtype(arr.dtype, np.integer):
-            raise ValueError(f"Node ids must be integers, got dtype {arr.dtype}")
         return arr
 
     @classmethod
@@ -312,21 +301,30 @@ class PandasGraph:
         return np.take(mapper, cls._as_array(ids))
 
     def to_internal(self, ids: pd.Series | np.ndarray | list | None) -> np.ndarray:
-        """Convert node ids to np.array of internal indices.
+        """Convert node ids to np.array of internal indices: a dense table
+        for small non-negative integer ids, a hash lookup otherwise.
 
         Raise a ValueError if an id is not a node of the graph."""
         if ids is None:
             return ids
 
         arr = self._as_array(ids)
-        # ids out of the internal map, or mapped to -1, are not in the graph
-        known = (arr >= 0) & (arr < len(self._internal_map))
-        known[known] = self._internal_map[arr[known]] >= 0
-        if not known.all():
-            unknown = pd.unique(arr[~known])[:5]
-            raise ValueError(f"Nodes not in graph: {unknown.tolist()}")
+        if len(arr) == 0:
+            return np.zeros(0, dtype=np.int64)
 
-        return np.take(self._internal_map, arr)
+        dense = self._internal_map
+        if dense is not None and arr.dtype.kind in "iu":
+            # ids out of the dense map, or mapped to -1, are not in the graph
+            inside = (arr >= 0) & (arr < len(dense))
+            internal = np.full(len(arr), -1, dtype=np.int64)
+            internal[inside] = dense[arr[inside]]
+        else:
+            internal = self._node_index.get_indexer(arr)
+        unknown = internal < 0
+        if unknown.any():
+            ids = pd.unique(arr[unknown])[:5]
+            raise ValueError(f"Nodes not in graph: {ids.tolist()}")
+        return internal.astype(np.int64, copy=False)
 
     def to_external(
         self, ids: pd.Series | np.ndarray | list | None, guard=None
@@ -350,52 +348,37 @@ class PandasGraph:
     def _node_series(self, values: np.ndarray) -> pd.Series:
         """Return a Series of values given for all internal nodes, with node
         ids as index"""
-        df = pd.Series(data=values, index=self._external_map)
-
-        # drop multinodes
-        if not self.multigraph:
-            return df
-
-        return df.loc[df.index < self._multinodes.index.min()]
+        # multigraph dummy nodes come after the real ones
+        return pd.Series(data=values[: self._n_real], index=self._external_map)
 
     # ----------------------------------------------------------------------------------
     # Graph properties
 
     @property
     def nodes(self):
-        """Return a Series of nodes, index by internal index, values are external ids"""
-        df = pd.Series(self._external_map)
-
-        # drop multinodes
-        if not self.multigraph:
-            return df
-
-        return df.loc[df < self._multinodes.index.min()]
+        """Return a Series of node ids, indexed by internal index, in order of
+        first appearance in the edges"""
+        return pd.Series(self._external_map)
 
     def edges(self, source_name="source", target_name="target"):
         """Return a DataFrame of source / target pairs, one per arc: both
         directions of a two-way edge in a directed graph"""
         _source, _target = csr_to_source_target(self.G)
 
-        df = pd.DataFrame(
+        if self.multigraph:
+            # an arc source -> dummy -> target is given once, from the dummy
+            n = self._n_real
+            keep = _target < n
+            _source, _target = _source[keep], _target[keep]
+            dummy = _source >= n
+            _source[dummy] = self._dummy_sources[_source[dummy] - n]
+
+        return pd.DataFrame(
             {
                 source_name: self.to_external(_source),
                 target_name: self.to_external(_target),
             }
         )
-
-        # drop multinodes
-        if not self.multigraph:
-            return df
-
-        # drop edges with target in multinodes index
-        min_id = self._multinodes.index.min()
-        df = df.loc[df[target_name] < min_id]
-
-        # replace source values of multinodes
-        df[source_name] = df[source_name].replace(to_replace=self._multinodes)
-
-        return df
 
     def degree(self) -> pd.Series:
         """Return a Series with node id as index, number connections per node"""
@@ -568,12 +551,19 @@ class PandasGraph:
         flat[starts[pair_id] + counts[pair_id] - 1 - step] = node
         return flat, counts
 
-    @staticmethod
-    def _list_array(values: np.ndarray, counts: np.ndarray) -> pa.Array:
-        """A pyarrow list array of values, split in lists of counts items"""
+    @cached_property
+    def _id_type(self) -> pa.DataType:
+        """pyarrow type of the node ids: int64 for integers, inferred
+        otherwise (strings...)"""
+        if self._external_map.dtype.kind in "iu":
+            return pa.int64()
+        return pa.array(self._external_map[:1]).type
+
+    def _list_array(self, values: np.ndarray, counts: np.ndarray) -> pa.Array:
+        """A pyarrow list array of node ids, split in lists of counts items"""
         offsets = np.zeros(len(counts) + 1, dtype=np.int64)
         np.cumsum(counts, out=offsets[1:])
-        values = pa.array(values, type=pa.int64())
+        values = pa.array(values, type=self._id_type)
         if offsets[-1] < 2**31:
             return pa.ListArray.from_arrays(offsets.astype(np.int32), values)
         return pa.LargeListArray.from_arrays(offsets, values)
@@ -629,7 +619,6 @@ class PandasGraph:
         values = pairs.to_numpy()
         # distances and predecessors: 8 + 4 bytes per node of a source's row
         size = self._chunk_size(chunk_size, 12)
-        min_dummy = self._multinodes.index.min() if self.multigraph else None
 
         positions, distances, nodes, counts = [], [], [], []
         for sources, pos, rows, targets in self._pair_chunks(pairs, size):
@@ -643,13 +632,13 @@ class PandasGraph:
             pos, rows, targets, d = pos[keep], rows[keep], targets[keep], d[keep]
 
             path, count = self._walk_paths(pred, rows, targets)
-            path = self.to_external(path)
             if self.multigraph:
                 # drop the dummy nodes of parallel edges
                 pair_id = np.repeat(np.arange(len(count)), count)
-                real = path < min_dummy
+                real = path < self._n_real
                 path = path[real]
                 count = np.bincount(pair_id[real], minlength=len(count))
+            path = self.to_external(path)
 
             positions.append(pos)
             distances.append(d)
@@ -809,18 +798,18 @@ class PandasGraph:
         empty = np.zeros(0, np.int64)
         rows = np.concatenate(rows) if rows else empty
         cols = np.concatenate(cols) if cols else empty
-        targets = self.to_external(cols)
-        df = pd.Series(
-            np.concatenate(distances) if distances else np.zeros(0),
-            index=pd.MultiIndex.from_arrays(
-                [start_ids[rows], targets], names=["source", "target"]
-            ),
-        )
+        distances = np.concatenate(distances) if distances else np.zeros(0)
 
         # drop multigraph dummy nodes
         if self.multigraph:
-            df = df.loc[targets < self._multinodes.index.min()]
-        return df
+            real = cols < self._n_real
+            rows, cols, distances = rows[real], cols[real], distances[real]
+        return pd.Series(
+            distances,
+            index=pd.MultiIndex.from_arrays(
+                [start_ids[rows], self.to_external(cols)], names=["source", "target"]
+            ),
+        )
 
     def isochrones(
         self,
@@ -935,12 +924,22 @@ class PandasGraph:
         key = lowest.index.to_numpy(dtype=np.int64)
         return key // n, key % n, lowest.to_numpy()
 
-    @staticmethod
-    def _reach_series(codes, labels, nodes, costs, names) -> pd.Series:
+    @cached_property
+    def _id_rank(self) -> np.ndarray:
+        """Rank of the id of each real node among the sorted ids, by internal
+        index: sorting by rank is sorting by id, without comparing ids"""
+        order = np.argsort(self._external_map, kind="stable")
+        rank = np.empty(len(order), dtype=np.int64)
+        rank[order] = np.arange(len(order))
+        return rank
+
+    def _reach_series(self, codes, labels, internal, costs, names) -> pd.Series:
         """Series of costs indexed by node ids, or (group, node) ids if labels
-        are given, ordered by group then node"""
-        order = np.lexsort((nodes, codes))
-        codes, nodes, costs = codes[order], nodes[order], costs[order]
+        are given, ordered by group then node id; nodes given by internal
+        index"""
+        order = np.lexsort((self._id_rank[internal], codes))
+        codes, costs = codes[order], costs[order]
+        nodes = self.to_external(internal[order])
         if labels is None:
             index = pd.Index(nodes, name=names[0])
         else:
@@ -952,7 +951,7 @@ class PandasGraph:
         None if there are no dummies"""
         if not self.multigraph:
             return None
-        return self._external_map < self._multinodes.index.min()
+        return np.arange(self.G.shape[0]) < self._n_real
 
     def reach(
         self,
@@ -1034,7 +1033,7 @@ class PandasGraph:
         return self._reach_series(
             np.concatenate(res_codes),
             labels,
-            self.to_external(np.concatenate(res_nodes)),
+            np.concatenate(res_nodes),
             np.concatenate(res_costs),
             names,
         )
@@ -1299,7 +1298,7 @@ class ReachTable:
         codes, nodes, total = self._lowest_costs(
             rows, codes, start_costs, np.full(len(rows), cap), limit
         )
-        return PandasGraph._reach_series(codes, labels, nodes, total, names)
+        return self.graph._reach_series(codes, labels, nodes, total, names)
 
     def _lowest_costs(
         self,
@@ -1312,7 +1311,7 @@ class ReachTable:
         """Lowest start cost plus table cost of every (code, node), for starts
         given by their table row, code, start cost and maximum table cost.
 
-        Returns codes, node ids and costs, ordered by code then node."""
+        Returns codes, internal nodes and costs, ordered by code then node."""
         # the table rows of every start, one after the other
         lengths = self.offsets[rows + 1] - self.offsets[rows]
         entry = np.repeat(np.arange(len(rows)), lengths)
@@ -1329,7 +1328,7 @@ class ReachTable:
         codes, nodes, total = self.graph._lowest_per_node(
             codes[entry], self.nodes[flat], total
         )
-        return codes, self.graph.to_external(nodes), total
+        return codes, nodes, total
 
     def to_series(self) -> pd.Series:
         """Table costs as float64, indexed by (start, node) ids, in table

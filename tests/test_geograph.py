@@ -551,3 +551,47 @@ class TestOptionalImport:
 
         with pytest.raises(AttributeError, match="no attribute 'missing'"):
             pandasgraph.missing  # noqa: B018
+
+
+# -------------------------------------------------------------------------------------
+# Text node ids
+
+
+class TestTextIds:
+    @pytest.fixture
+    def graphs(self):
+        lines = _grid_lines()
+        text = lines.assign(
+            **{col: "n" + lines[col].astype(str) for col in ("from", "to")}
+        )
+        return (
+            GeoPandasGraph.from_lines(lines, weights="time"),
+            GeoPandasGraph.from_lines(text, weights="time"),
+        )
+
+    def test_snap(self, graphs):
+        ref, g = graphs
+        points = _points(30)
+        res, expected = g.snap(points, 60), ref.snap(points, 60)
+        assert res["node"].isna().equals(expected["node"].isna())
+        found = expected["node"].notna()
+        assert res.loc[found, "node"].tolist() == [
+            f"n{i}" for i in expected.loc[found, "node"]
+        ]
+        np.testing.assert_allclose(res["distance"], expected["distance"])
+
+    def test_reach_points_and_table(self, graphs):
+        ref, g = graphs
+        points = _points(20)
+        res = g.reach_points(points, limit=300, max_snap=80, snap_speed=1.0)
+        expected = ref.reach_points(points, limit=300, max_snap=80, snap_speed=1.0)
+        res = res.set_index("node").sort_index()
+        expected = expected.set_index("node")
+        expected.index = "n" + expected.index.astype(str)
+        expected = expected.sort_index()
+        np.testing.assert_allclose(res["cost"], expected["cost"])
+        assert res.geometry.geom_equals(expected.geometry).all()
+
+        table = g.points_reach_table(points, limit=300, max_snap=80, snap_speed=1.0)
+        combined = table.combine(points.index).sort_index()
+        np.testing.assert_allclose(combined.to_numpy(), res["cost"].to_numpy())
