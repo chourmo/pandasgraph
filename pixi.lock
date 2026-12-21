@@ -9376,10 +9376,11 @@ packages:
   name: pandasgraph
   requires_dist:
   - pandas>=3.0.3,<4
-  - geopandas>=1.1.4,<2
   - pyarrow>=24.0.0,<27
   - numpy>=2.5.1,<3
   - scipy>=1.18.0,<2
+  - geopandas>=1.1.4,<2 ; extra == 'geo'
+  - shapely>=2.0.0,<3 ; extra == 'geo'
   requires_python: '>=3.11'
 - pypi: https://files.pythonhosted.org/packages/17/6c/a776888ce618bee54fbde26172f0f46ac1da70d27b63861797fe78e1904b/scipy-1.18.1-cp315-cp315-win_amd64.whl
   name: scipy

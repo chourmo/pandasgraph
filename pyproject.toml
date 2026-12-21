@@ -3,17 +3,24 @@ authors = [{name = "chourmo", email = "vincenttinet@icloud.com"}]
 # same bounds as [tool.pixi.package.run-dependencies], checked by the CI
 dependencies = [
   "pandas>=3.0.3,<4",
-  "geopandas>=1.1.4,<2",
   "pyarrow>=24.0.0,<27",
   "numpy>=2.5.1,<3",
   "scipy>=1.18.0,<2",
 ]
 name = "pandasgraph"
 requires-python = ">= 3.11"
-version = "0.9.0"
+version = "0.10.0"
 description = "A class and helper functions to create and use a scipy graph from an edge-based pandas dataframe"
 license = "MIT"
 readme = "README.md"
+
+[project.optional-dependencies]
+# GeoPandasGraph; same bounds as [tool.pixi.package.run-constraints], checked
+# by the CI
+geo = [
+  "geopandas>=1.1.4,<2",
+  "shapely>=2.0.0,<3",
+]
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]
@@ -56,17 +63,22 @@ backend = { name = "pixi-build-python", version = "0.*" }
 
 [tool.pixi.package]
 name = "pandasgraph"
-version = "0.9.0"
+version = "0.10.0"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"
 
 [tool.pixi.package.run-dependencies]
 pandas = ">=3.0.3,<4"
-geopandas = ">=1.1.4,<2"
 pyarrow = ">=24.0.0,<27"
 numpy = ">=2.5.1,<3"
 scipy = ">=1.18.0,<2"
+
+# GeoPandasGraph needs geopandas and shapely: the conda package does not
+# install them, but constrains their versions when they are installed
+[tool.pixi.package.run-constraints]
+geopandas = ">=1.1.4,<2"
+shapely = ">=2.0.0,<3"
 
 [build-system]
 build-backend = "hatchling.build"

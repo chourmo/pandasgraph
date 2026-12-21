@@ -1,11 +1,21 @@
-import warnings
+"""Node ids of lines from their first and last points.
 
-import geopandas as gpd
+geopandas is only needed by the caller, to give a GeoSeries: importing this
+module does not import it."""
+
+from __future__ import annotations
+
+import warnings
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pandas as pd
 import scipy.sparse as ss
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import KDTree
+
+if TYPE_CHECKING:
+    import geopandas as gpd
 
 
 def first_last_points(lines: gpd.GeoSeries, position: bool = False) -> pd.DataFrame:
@@ -49,6 +59,18 @@ def szudzik_pairing(x: pd.Series, y: pd.Series, scale: int = 10) -> np.ndarray:
     return pd.factorize(results)[0]
 
 
+def check_lines(lines: gpd.GeoSeries) -> None:
+    """Raise a TypeError if a geometry is not a LineString, a ValueError if a
+    LineString is empty"""
+    geo_types = lines.geom_type
+    wrong = geo_types != "LineString"
+    if wrong.any():
+        found = geo_types.loc[wrong].fillna("None").unique()[:5].tolist()
+        raise TypeError(f"Geometries must all be LineStrings, found {found}")
+    if lines.is_empty.any():
+        raise ValueError("Geometries must not be empty LineStrings")
+
+
 def topology(
     gdf: gpd.GeoSeries, tolerance: int | float = 1
 ) -> tuple[pd.Series, pd.Series]:
@@ -69,14 +91,7 @@ def topology(
         numbered from 0 in the order of lines
     """
 
-    # check geometry types
-    geo_types = gdf.geom_type
-    wrong = geo_types != "LineString"
-    if wrong.any():
-        found = geo_types.loc[wrong].fillna("None").unique()[:5].tolist()
-        raise TypeError(f"Geometries must all be LineStrings, found {found}")
-    if gdf.is_empty.any():
-        raise ValueError("Geometries must not be empty LineStrings")
+    check_lines(gdf)
     if gdf.crs is not None and gdf.crs.is_geographic:
         warnings.warn(
             "Geographic CRS: tolerance is in degrees, project the lines to "

@@ -1058,19 +1058,36 @@ class ReachTable:
             raise ValueError(f"cap {cap} is above the table limit {self.limit}")
 
         codes, labels, ids, start_costs, names = PandasGraph._start_costs(starts)
-        pos = self.starts.get_indexer(ids)
-        if (pos < 0).any():
-            unknown = pd.unique(ids[pos < 0])[:5]
+        rows = self.starts.get_indexer(ids)
+        if (rows < 0).any():
+            unknown = pd.unique(ids[rows < 0])[:5]
             raise ValueError(f"Starts not in table: {unknown.tolist()}")
 
+        codes, nodes, total = self._lowest_costs(
+            rows, codes, start_costs, np.full(len(rows), cap), limit
+        )
+        return PandasGraph._reach_series(codes, labels, nodes, total, names)
+
+    def _lowest_costs(
+        self,
+        rows: np.ndarray,
+        codes: np.ndarray,
+        start_costs: np.ndarray,
+        caps: np.ndarray,
+        limit: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Lowest start cost plus table cost of every (code, node), for starts
+        given by their table row, code, start cost and maximum table cost.
+
+        Returns codes, node ids and costs, ordered by code then node."""
         # the table rows of every start, one after the other
-        lengths = self.offsets[pos + 1] - self.offsets[pos]
-        entry = np.repeat(np.arange(len(pos)), lengths)
-        shift = np.cumsum(lengths) - lengths - self.offsets[pos]
+        lengths = self.offsets[rows + 1] - self.offsets[rows]
+        entry = np.repeat(np.arange(len(rows)), lengths)
+        shift = np.cumsum(lengths) - lengths - self.offsets[rows]
         flat = np.arange(lengths.sum()) - np.repeat(shift, lengths)
 
         cost = self.costs[flat]
-        keep = cost <= cap
+        keep = cost <= caps[entry]
         entry, flat = entry[keep], flat[keep]
         total = start_costs[entry] + cost[keep].astype(np.float64)
         keep = total <= limit
@@ -1079,8 +1096,7 @@ class ReachTable:
         codes, nodes, total = self.graph._lowest_per_node(
             codes[entry], self.nodes[flat], total
         )
-        nodes = self.graph.to_external(nodes)
-        return PandasGraph._reach_series(codes, labels, nodes, total, names)
+        return codes, self.graph.to_external(nodes), total
 
     def to_series(self) -> pd.Series:
         """Table costs as float64, indexed by (start, node) ids, in table

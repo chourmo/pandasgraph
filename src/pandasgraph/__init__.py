@@ -1,3 +1,13 @@
+"""Graphs from pandas edge lists, on scipy sparse matrices.
+
+GeoPandasGraph and PointReachTable need geopandas and shapely, optional
+dependencies (pip extra "geo"): they are imported on first use, so that
+importing pandasgraph does not import geopandas.
+"""
+
+import importlib
+from importlib.util import find_spec
+
 from pandasgraph.indicators import (
     components,
     filter_components,
@@ -7,6 +17,29 @@ from pandasgraph.indicators import (
 from pandasgraph.merge import MergeIds
 from pandasgraph.pandasgraph import PandasGraph, ReachTable, graph_with_mask
 from pandasgraph.topology import first_last_points, szudzik_pairing, topology
+
+# names of the optional geo module, imported on first access
+_GEO_NAMES = ("GeoPandasGraph", "PointReachTable")
+
+
+def __getattr__(name: str):
+    if name not in _GEO_NAMES:
+        raise AttributeError(f"module 'pandasgraph' has no attribute {name!r}")
+    try:
+        module = importlib.import_module("pandasgraph.geograph")
+    except ImportError as error:
+        raise ImportError(
+            f"pandasgraph.{name} needs geopandas and shapely: install them, "
+            "or pandasgraph[geo] with pip"
+        ) from error
+    value = getattr(module, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)
+
 
 __all__ = [
     "MergeIds",
@@ -21,3 +54,6 @@ __all__ = [
     "topology",
     "undirected_degrees",
 ]
+# star imports get the geo names only if they can be imported
+if find_spec("geopandas") is not None and find_spec("shapely") is not None:
+    __all__ += list(_GEO_NAMES)
