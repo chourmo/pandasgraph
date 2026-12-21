@@ -1,0 +1,50 @@
+API reference
+=============
+
+.. currentmodule:: pandasgraph
+
+Graphs
+------
+
+.. autoclass:: PandasGraph
+   :members:
+
+.. autoclass:: ReachTable
+   :members:
+
+Graphs with node coordinates
+----------------------------
+
+They need geopandas and shapely.
+
+.. autoclass:: GeoPandasGraph
+   :members:
+   :show-inheritance:
+
+.. autoclass:: PointReachTable
+   :members:
+
+Topology
+--------
+
+.. autofunction:: topology
+
+.. autofunction:: first_last_points
+
+Edge helpers
+------------
+
+.. autofunction:: components
+
+.. autofunction:: filter_components
+
+.. autofunction:: undirected_degrees
+
+.. autofunction:: is_deadend
+
+.. autofunction:: merge_chains
+
+Warnings
+--------
+
+.. autoclass:: PandasGraphDeprecationWarning

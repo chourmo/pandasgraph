@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.0.0
+
+pandasgraph 1.0 follows semantic versioning: a 1.x version does not break the API, and a name or argument is deprecated with a `PandasGraphDeprecationWarning` before its removal in the next major version.
+
+### Removed
+
+The 0.x forms deprecated in 0.16 are removed: see the table of 0.16.0 for their replacement. They now fail:
+
+- optional arguments given by position raise a `TypeError` (`takes ... positional arguments`);
+- `reverse=` raises a `TypeError` (`unexpected keyword argument`), and so does `comp_size=` in `filter_components`;
+- `graph_with_mask`, `MergeIds`, `pandasgraph.szudzik_pairing`, `PandasGraph.G`, `PandasGraph.component_border_nodes` and `ReachTable.reverse` raise an `AttributeError`; `szudzik_pairing` stays in `pandasgraph.topology`, outside the public API;
+- `limit=False` and `limit=True` raise a `ValueError` (`limit must be None or a non-negative number`);
+- pairs given as a Series in `shortest_distances` and `shortest_paths` raise a `TypeError` (`pairs must be a MultiIndex`);
+- starts given as a Series in `isochrones` raise a `TypeError`, instead of being read as node ids: the values of a 0.x Series of start costs could be taken for ids;
+- `is_deadend(sources, targets, graph)` raises a `TypeError`.
+
+`PandasGraphDeprecationWarning` is kept, for the deprecations of 1.x versions.
+
+### Changed
+
+- Python 3.12 or later: numpy 2.5 and scipy 1.18, the lower bounds of the dependencies, already needed it.
+- Docstrings follow the numpydoc format, with a generated documentation (`pixi run -e docs docs`).
+- The package ships type hints (`py.typed`).
+- The CI tests Linux, macOS and Windows, with the latest versions and with the oldest supported ones (Python 3.12 and the lower bounds of the dependencies), and builds the documentation.
+- The examples of the docstrings are tested.
+
 ## 0.16.1
 
 ### Fixed

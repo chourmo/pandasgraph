@@ -8,8 +8,9 @@ dependencies = [
   "scipy>=1.18.0,<2",
 ]
 name = "pandasgraph"
-requires-python = ">= 3.11"
-version = "0.16.1"
+# numpy 2.5 and scipy 1.18 need Python 3.12
+requires-python = ">= 3.12"
+version = "1.0.0"
 description = "A class and helper functions to create and use a scipy graph from an edge-based pandas dataframe"
 license = "MIT"
 readme = "README.md"
@@ -39,6 +40,36 @@ test = "python -m pytest"
 lint = "ruff check src tests"
 format = "ruff format src tests"
 
+# the oldest supported versions, tested by the CI: Python 3.12 and the lower
+# bounds of the dependencies; shapely as solved (its conda 2.0 builds need numpy
+# < 2)
+[tool.pixi.feature.oldest.dependencies]
+python = "3.12.*"
+pandas = "3.0.3.*"
+pyarrow = "24.0.0.*"
+numpy = "2.5.1.*"
+scipy = "1.18.0.*"
+geopandas = "1.1.4.*"
+pandana = "0.8.1.*"
+pytest = ">=9.2.0,<10"
+
+[tool.pixi.feature.oldest.pypi-dependencies]
+pandasgraph = { path = ".", editable = true }
+
+# the documentation, built by the CI: pixi run docs
+[tool.pixi.feature.docs.dependencies]
+sphinx = ">=9.2.0,<10"
+numpydoc = ">=1.11.0,<2"
+pydata-sphinx-theme = ">=0.25.0,<0.26"
+myst-parser = ">=5.2.0,<6"
+
+[tool.pixi.feature.docs.tasks]
+docs = "sphinx-build -W --keep-going -b html docs docs/_build/html"
+
+[tool.pixi.environments]
+oldest = { features = ["oldest"], no-default-feature = true }
+docs = ["docs"]
+
 [tool.pixi.dependencies]
 pandas = ">=3.1.2,<4"
 geopandas = ">=1.2.1,<2"
@@ -51,7 +82,7 @@ ruff = ">=0.17.7,<0.18"
 
 [tool.ruff]
 line-length = 88
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 # pycodestyle, pyflakes, import sorting, bugbear, pyupgrade
@@ -59,8 +90,9 @@ select = ["E", "W", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
-testpaths = ["tests"]
-# pandas 4 deprecations fail the tests instead of passing silently
+# the examples of the docstrings are tested too
+testpaths = ["tests", "src"]
+addopts = ["--doctest-modules"]
 # pandas 4 deprecations, and the deprecated pandasgraph API, fail the tests:
 # the tests of deprecations catch their warnings
 filterwarnings = [
@@ -73,7 +105,7 @@ backend = { name = "pixi-build-python", version = "0.*" }
 
 [tool.pixi.package]
 name = "pandasgraph"
-version = "0.16.1"
+version = "1.0.0"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"

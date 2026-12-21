@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  checks:
     runs-on: ubuntu-latest
 
     steps:
@@ -46,8 +46,53 @@ jobs:
                   extras[name] = dep[len(name):]
           constraints = p["tool"]["pixi"]["package"]["run-constraints"]
           assert extras == constraints, f"extras {extras} != run-constraints {constraints}"
+          # the oldest environment pins the lower bounds, shapely excepted
+          oldest = p["tool"]["pixi"]["feature"]["oldest"]["dependencies"]
+          for name, spec in {**project, **extras}.items():
+              if name == "shapely":
+                  continue
+              lower = re.match(r">=([^,]+)", spec).group(1)
+              assert oldest[name] == f"{lower}.*", f"oldest {name} {oldest[name]} != {lower}.*"
+          python = re.match(r">= ?([0-9.]+)", p["project"]["requires-python"]).group(1)
+          assert oldest["python"] == f"{python}.*", f"oldest python != {python}.*"
           PY
 
       - run: pixi run lint
 
-      - run: pixi run test
+  test:
+    # the latest versions (default environment) and the oldest supported ones
+    # (Python 3.12 and the lower bounds of the dependencies), on each platform
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        environment: [default, oldest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          cache: true
+          locked: true
+          environments: ${{ matrix.environment }}
+
+      - run: pixi run -e ${{ matrix.environment }} python -m pytest
+
+  docs:
+    # build only, warnings as errors: numpydoc checks the parameters
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.86.0
+          cache: true
+          locked: true
+          environments: docs
+
+      - run: pixi run -e docs docs
