@@ -39,12 +39,13 @@ jobs:
               project[name] = dep[len(name):]
           run = p["tool"]["pixi"]["package"]["run-dependencies"]
           assert project == run, f"project.dependencies {project} != run-dependencies {run}"
-          geo = {}
-          for dep in p["project"]["optional-dependencies"]["geo"]:
-              name = re.match(r"[A-Za-z0-9_.-]+", dep).group()
-              geo[name] = dep[len(name):]
+          extras = {}
+          for deps in p["project"]["optional-dependencies"].values():
+              for dep in deps:
+                  name = re.match(r"[A-Za-z0-9_.-]+", dep).group()
+                  extras[name] = dep[len(name):]
           constraints = p["tool"]["pixi"]["package"]["run-constraints"]
-          assert geo == constraints, f"geo extra {geo} != run-constraints {constraints}"
+          assert extras == constraints, f"extras {extras} != run-constraints {constraints}"
           PY
 
       - run: pixi run lint

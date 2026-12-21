@@ -12,7 +12,7 @@ The package is published on the `urbandev` channel of prefix.dev:
 pixi add --channel https://prefix.dev/urbandev pandasgraph
 ```
 
-The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does not import geopandas. `GeoPandasGraph` also needs geopandas and shapely, imported on first use. Add them to your environment (`pixi add geopandas`), or install the `geo` extra with pip (`pandasgraph[geo]`). The conda package does not install them, but constrains their versions.
+The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does not import geopandas. `GeoPandasGraph` also needs geopandas and shapely, imported on first use. Add them to your environment (`pixi add geopandas`), or install the `geo` extra with pip (`pandasgraph[geo]`). `aggregate(..., engine="pandana")` needs pandana, AGPL-3.0: `pixi add pandana`, or the `pandana` extra with pip. The conda package does not install them, but constrains their versions.
 
 ## Building a graph
 
@@ -142,6 +142,37 @@ table.nbytes                              # memory of the table
 
 `combine` gives the result of `reach` when `limit` is at most the table limit, up to the rounding of costs stored as float32. `cap` bounds the cost from each start; above the table limit it raises a `ValueError`, and so does a start that is not in the table.
 
+## Aggregating values within a distance
+
+`aggregate` gives, for every node, an aggregation of the values of the nodes within a distance, included: jobs reachable in 30 minutes, shops within 500 m... Values are a Series or a DataFrame indexed by node ids; several rows may have the same node, and `NaN` are ignored.
+
+```python
+jobs = pd.Series([120.0, 35.0], index=[30, 50], name="jobs")
+
+g.aggregate(jobs, 4)                                 # Series, one value per node
+g.aggregate(jobs, [2, 4])                            # one column per distance
+g.aggregate(jobs, 4, agg="mean", decay="linear")
+g.aggregate(jobs, 4, direction="to")                 # values that reach each node
+```
+
+- `agg` is `"sum"`, `"count"`, `"mean"`, `"min"` or `"max"`. Nodes without any value get 0 for sum and count, `NaN` for the others.
+- `decay` weights a value at distance d within a radius D, for sum and mean only: `"flat"` (1), `"linear"` (1 - d / D) or `"exp"` (exp(-d / D), alias `"exponential"`). As in pandana, mean is the mean of the weighted values.
+- `direction="from"` (default) aggregates the values reached from each node, `"to"` the values that reach it. They are the same on an undirected graph.
+- A list of distances is computed at once. A DataFrame of values gives one column per value column, or per (column, distance).
+
+Two engines give the same results, up to rounding:
+
+- `engine="scipy"` (default) runs one Dijkstra from each node with values, by chunks (`chunk_size`). It is exact, and its time grows with the number of nodes with values.
+- `engine="pandana"` uses [pandana](https://github.com/UDST/pandana), an optional dependency under the AGPL-3.0 license (`pip install pandasgraph[pandana]`). It is multithreaded, and faster with many nodes with values or short distances. pandana truncates each arc weight to 0.001 and stores values as float32, so use units such as seconds or meters; arcs of weight 0 count 0.001.
+
+With pandana, `precompute` caches, for every node, the nodes within a distance, which speeds up aggregations up to that distance. Its memory grows quickly with the distance, so by default (`precompute=None`) the largest distance that fits in `memory` is estimated from a sample of nodes, at most the aggregation distance. `memory` is a fraction of the total memory (default 0.1) or a number of bytes; `precompute=False` does not precompute, a number sets the distance.
+
+```python
+g.aggregate(jobs, 1800, engine="pandana")                     # precompute estimated
+g.aggregate(jobs, 1800, engine="pandana", precompute=False)
+g.aggregate(jobs, 900, engine="pandana", memory=2**31)       # 2 GiB budget
+```
+
 ## Graphs with node coordinates
 
 `GeoPandasGraph` is a `PandasGraph` whose nodes have points, in a projected CRS: a geographic CRS raises a `ValueError`, as snap distances and speeds need meters. `from_lines` builds one from a GeoDataFrame of LineStrings, one row per edge. Each argument is a column name, a Series with the index of the lines, or an array.
@@ -176,6 +207,15 @@ g.reach_points(stops, costs="time", limit=1800, group="origin")
 ```python
 table = g.points_reach_table(stops, 900, max_snap=400, snap_speed=1.1)
 table.combine(["s1", "s2"], [120.0, 300.0], limit=1800, cap=600)
+```
+
+`aggregate_points` snaps points to their nearest node, then runs `aggregate` on some of their columns. Points further than `max_snap` from any node are ignored, with a warning. With a list of distances, columns are named `{column}_{distance}`:
+
+```python
+g.aggregate_points(firms, "jobs", 1800, max_snap=100)
+#    node   jobs  geometry
+g.aggregate_points(firms, ["jobs", "firms"], [900, 1800], engine="pandana")
+#    node   jobs_900  jobs_1800  firms_900  firms_1800  geometry
 ```
 
 ## Building a topology from lines
@@ -214,4 +254,4 @@ pixi run lint    # ruff check, `pixi run format` to format
 
 ## License
 
-MIT
+MIT. The optional pandana dependency is licensed under the AGPL-3.0.

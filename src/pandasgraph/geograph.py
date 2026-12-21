@@ -1,6 +1,7 @@
 """Graphs with node coordinates: built from lines, with points snapped to
 their nearest node"""
 
+import warnings
 from functools import cached_property
 
 import geopandas as gpd
@@ -381,6 +382,58 @@ class GeoPandasGraph(PandasGraph):
         included, to be combined many times with point costs by
         PointReachTable.combine. Points are labelled by their index."""
         return PointReachTable(self, points, limit, max_snap, snap_speed, chunk_size)
+
+    # ----------------------------------------------------------------------------------
+    # Aggregate from points
+
+    def aggregate_points(
+        self,
+        points: gpd.GeoDataFrame,
+        values: str | list[str],
+        distance: float | list[float],
+        max_snap: float = np.inf,
+        **kwargs,
+    ) -> gpd.GeoDataFrame:
+        """Aggregate, for every node, the values of the points whose node is
+        within distance: each point is snapped to its nearest node, then
+        aggregate.
+
+        Arguments:
+            points : GeoDataFrame of Points
+            values : column name, or list of column names, of points
+            distance : maximum distance, or a list of distances
+            max_snap : maximum distance from a point to its node, points
+                further from any node are ignored, with a warning
+            kwargs : agg, decay, direction, engine... of aggregate
+
+        Returns:
+            GeoDataFrame with columns node, one column per value column, named
+            "{column}_{distance}" for a list of distances, and the node Point
+        """
+        if not isinstance(points, gpd.GeoDataFrame):
+            raise TypeError("points must be a GeoDataFrame")
+        columns = [values] if isinstance(values, str) else list(values)
+        missing = [col for col in columns if col not in points.columns]
+        if missing:
+            raise ValueError(f"Columns not found in points: {missing}")
+
+        node, _ = self._snap_internal(points.geometry, max_snap)
+        ok = node >= 0
+        if not ok.all():
+            warnings.warn(
+                f"{int((~ok).sum())} points further than max_snap from any node "
+                "are ignored",
+                stacklevel=2,
+            )
+        frame = pd.DataFrame(
+            points.loc[ok, columns].to_numpy(dtype=np.float64, na_value=np.nan),
+            index=pd.Index(self._external_map[node[ok]], name="node"),
+            columns=columns,
+        )
+        res = self.aggregate(frame, distance, **kwargs)
+        if isinstance(res.columns, pd.MultiIndex):
+            res.columns = [f"{col}_{dist:g}" for col, dist in res.columns]
+        return self.to_geodataframe(res).reset_index()
 
 
 class PointReachTable:
