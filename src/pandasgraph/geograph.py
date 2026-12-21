@@ -1,7 +1,6 @@
 """Graphs with node coordinates: built from lines, with points snapped to
 their nearest node"""
 
-import warnings
 from functools import cached_property
 
 import geopandas as gpd
@@ -11,6 +10,7 @@ import shapely
 from scipy.spatial import cKDTree
 
 from pandasgraph._deprecation import direction_of, keyword_only
+from pandasgraph._warnings import warn
 from pandasgraph.pandasgraph import PandasGraph
 from pandasgraph.topology import check_lines, topology
 
@@ -483,10 +483,9 @@ class GeoPandasGraph(PandasGraph):
         node, _ = self._snap_internal(points.geometry, max_snap)
         ok = node >= 0
         if not ok.all():
-            warnings.warn(
+            warn(
                 f"{int((~ok).sum())} points further than max_snap from any node "
-                "are ignored",
-                stacklevel=2,
+                "are ignored"
             )
         frame = pd.DataFrame(
             points.loc[ok, columns].to_numpy(dtype=np.float64, na_value=np.nan),

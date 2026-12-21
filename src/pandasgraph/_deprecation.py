@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import functools
-import os
-import sys
-import warnings
 
-_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+from pandasgraph._warnings import warn
 
 
 class PandasGraphDeprecationWarning(DeprecationWarning):
@@ -17,17 +14,9 @@ class PandasGraphDeprecationWarning(DeprecationWarning):
 def deprecated(message: str) -> None:
     """Warn that something is deprecated, pointing at the first caller
     outside pandasgraph"""
-    level = 2
-    frame = sys._getframe(1)
-    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(
-        _PACKAGE_DIR
-    ):
-        frame = frame.f_back
-        level += 1
-    warnings.warn(
+    warn(
         f"{message}: the old form is removed in pandasgraph 1.0",
         PandasGraphDeprecationWarning,
-        stacklevel=level,
     )
 
 

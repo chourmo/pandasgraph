@@ -5,7 +5,6 @@ module does not import it."""
 
 from __future__ import annotations
 
-import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,6 +12,8 @@ import pandas as pd
 import scipy.sparse as ss
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import KDTree
+
+from pandasgraph._warnings import warn
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -93,11 +94,9 @@ def topology(
 
     check_lines(gdf)
     if gdf.crs is not None and gdf.crs.is_geographic:
-        warnings.warn(
+        warn(
             "Geographic CRS: tolerance is in degrees, project the lines to "
-            "snap nodes by a distance in meters",
-            UserWarning,
-            stacklevel=2,
+            "snap nodes by a distance in meters"
         )
 
     if len(gdf) == 0:
