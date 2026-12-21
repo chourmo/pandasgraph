@@ -14,7 +14,7 @@ pixi add --channel https://prefix.dev/urbandev pandasgraph
 
 ## Building a graph
 
-Node ids must be non-negative integers. They do not need to be consecutive.
+Node ids must be non-negative integers. They do not need to be consecutive. Methods given a node id that is not in the graph raise a `ValueError`.
 
 ```python
 import pandas as pd
@@ -32,7 +32,7 @@ edges = pd.DataFrame(
 g = PandasGraph(edges["source"], edges["target"], weights=edges["length"])
 ```
 
-The graph is **directed** when both `forward` and `backward` are given: boolean Series telling whether each edge can be travelled from source to target, and from target to source. `reverse_weights` gives the weight in the backward direction.
+The graph is **directed** when both `forward` and `backward` are given: boolean Series telling whether each edge can be travelled from source to target, and from target to source. `reverse_weights` gives the weight in the backward direction; without it, an edge costs `weights` in both directions. Without `weights`, every edge costs 1.
 
 ```python
 g = PandasGraph(
@@ -83,10 +83,10 @@ g.shortest_paths(pairs, limit=True)
 `limit` can be:
 
 - `False` (default): no limit;
-- a number: the same maximum distance for every pair;
-- `True`: each pair's own value is its maximum distance. Pairs further apart are dropped.
+- a number: the same maximum distance for every pair, pair values are ignored;
+- `True`: each pair's own value is its maximum distance.
 
-A pair with no path gets an `inf` distance in `shortest_distances`, and is dropped from `shortest_paths`.
+With a limit, pairs further apart than their maximum distance are dropped. Without a limit, a pair with no path gets an `inf` distance in `shortest_distances`, and is dropped from `shortest_paths`. A pair at distance 0 is kept by both.
 
 ## Isochrones
 
