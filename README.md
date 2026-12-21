@@ -12,6 +12,8 @@ The package is published on the `urbandev` channel of prefix.dev:
 pixi add --channel https://prefix.dev/urbandev pandasgraph
 ```
 
+The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does not import geopandas. `GeoPandasGraph` also needs geopandas and shapely, imported on first use. Add them to your environment (`pixi add geopandas`), or install the `geo` extra with pip (`pandasgraph[geo]`). The conda package does not install them, but constrains their versions.
+
 ## Building a graph
 
 Node ids must be non-negative integers. They do not need to be consecutive. Methods given a node id that is not in the graph raise a `ValueError`.
@@ -139,6 +141,42 @@ table.nbytes                              # memory of the table
 ```
 
 `combine` gives the result of `reach` when `limit` is at most the table limit, up to the rounding of costs stored as float32. `cap` bounds the cost from each start; above the table limit it raises a `ValueError`, and so does a start that is not in the table.
+
+## Graphs with node coordinates
+
+`GeoPandasGraph` is a `PandasGraph` whose nodes have points, in a projected CRS: a geographic CRS raises a `ValueError`, as snap distances and speeds need meters. `from_lines` builds one from a GeoDataFrame of LineStrings, one row per edge. Each argument is a column name, a Series with the index of the lines, or an array.
+
+```python
+from pandasgraph import GeoPandasGraph
+
+g = GeoPandasGraph.from_lines(roads, "from", "to", weights="time")
+g = GeoPandasGraph.from_lines(roads, weights="time", directed=True)  # one-way lines
+g = GeoPandasGraph.from_lines(roads, None, None, tolerance=0.5)      # ids by topology
+```
+
+A node's point is the first or last point of the first line that has it, sources first. Arcs with a `NaN` or infinite weight are dropped, and so are lines left without any arc, so points are only snapped to nodes that lead somewhere. `directed=True` makes each line a one-way arc from source to target; otherwise `forward` and `backward` work as in `PandasGraph`. `mask` keeps only some lines.
+
+```python
+g.node_points                       # GeoSeries of node points
+g.snap(stops, max_distance=400)     # nearest node and distance of each point
+g.to_geodataframe(g.reach(starts))  # results with their node points
+```
+
+`reach_points` snaps points to their nearest node, then runs `reach`. A point starts at its cost, plus its distance to its node divided by `snap_speed` if given. Points further than `max_snap` from any node are ignored, and `group` gives one search per group:
+
+```python
+g.reach_points(stops, costs="time", limit=1800, max_snap=400, snap_speed=1.1)
+#    node   cost  geometry
+g.reach_points(stops, costs="time", limit=1800, group="origin")
+#    origin  node   cost  geometry
+```
+
+`points_reach_table` computes once the costs from each point, snap included, up to a limit. `combine(labels, costs, limit, cap, group)` then adds point costs without a new search. `cap` bounds the cost from each point, snap included. Labels that are not in the table are ignored, and so are points without a node.
+
+```python
+table = g.points_reach_table(stops, 900, max_snap=400, snap_speed=1.1)
+table.combine(["s1", "s2"], [120.0, 300.0], limit=1800, cap=600)
+```
 
 ## Building a topology from lines
 
