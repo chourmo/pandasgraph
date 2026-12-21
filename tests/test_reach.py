@@ -62,7 +62,7 @@ def _reference(g: PandasGraph, starts: pd.Series, limit: float = np.inf) -> pd.S
     rows = []
     for key, cost in starts.items():
         group, node = key if grouped else (None, key)
-        dist = g.isochrones(pd.Series([0.0], index=[node]))
+        dist = g.isochrones([node])
         for (_, target), d in dist.items():
             if cost + d <= limit:
                 rows.append((group, target, cost + d))
@@ -92,12 +92,12 @@ def _reference_reverse(
     the distance from the node to the start"""
     grouped = isinstance(starts.index, pd.MultiIndex)
     nodes = g.nodes.to_numpy()
-    dist = g.isochrones(pd.Series(0.0, index=nodes)).rename("d").reset_index()
+    dist = g.isochrones(nodes).rename("d").reset_index()
     rows = []
     for key, cost in starts.items():
         group, node = key if grouped else (None, key)
-        to_start = dist.loc[dist["target"] == node]
-        for source, d in zip(to_start["source"], to_start["d"], strict=True):
+        to_start = dist.loc[dist["node"] == node]
+        for source, d in zip(to_start["start"], to_start["d"], strict=True):
             if cost + d <= limit:
                 rows.append((group, source, cost + d))
     df = pd.DataFrame(rows, columns=["group", "node", "cost"])
@@ -112,13 +112,13 @@ def _reference_reverse(
 class TestReach:
     def test_one_start_is_isochrone(self, graph):
         res = graph.reach(pd.Series([0.0], index=[240]))
-        iso = graph.isochrones(pd.Series([0.0], index=[240]))
+        iso = graph.isochrones([240])
         _assert_same(res, {t: d for (_, t), d in iso.items()})
 
     @pytest.mark.parametrize("limit", [np.inf, 12.0])
     def test_several_starts(self, graph, limit):
         starts = pd.Series([0.0, 3.5, 1.0, 7.0], index=[0, 240, 480, 130])
-        res = graph.reach(starts, limit=False if np.isinf(limit) else limit)
+        res = graph.reach(starts, limit=None if np.isinf(limit) else limit)
         _assert_same(res, _reference(graph, starts, limit))
 
     @pytest.mark.parametrize("limit", [np.inf, 15.0])
@@ -132,7 +132,7 @@ class TestReach:
                 ("a", 60, 1.5),
             ]
         )
-        res = graph.reach(starts, limit=False if np.isinf(limit) else limit)
+        res = graph.reach(starts, limit=None if np.isinf(limit) else limit)
         _assert_same(res, _reference(graph, starts, limit))
         assert res.index.names == ["g", "n"]
         # groups in order of first appearance, nodes sorted in each group
@@ -242,7 +242,7 @@ class TestReach:
             g.reach([0])
 
 
-class TestReachReverse:
+class TestReachFrom:
     def test_directed_one_way(self):
         g = PandasGraph(
             pd.Series([0, 1]),
@@ -251,27 +251,37 @@ class TestReachReverse:
             backward=pd.Series([False, False]),
         )
         starts = pd.Series([0.0], index=[1])
-        assert g.reach(starts, reverse=True).to_dict() == {0: 1.0, 1: 0.0}
+        assert g.reach(starts, direction="from").to_dict() == {0: 1.0, 1: 0.0}
 
     @pytest.mark.parametrize("limit", [np.inf, 12.5])
     def test_groups(self, graph, limit):
         starts = _grouped(
             [("a", 0, 0.0), ("a", 240, 3.0), ("b", 480, 1.0), ("b", 130, 0.0)]
         )
-        res = graph.reach(starts, limit=limit, reverse=True)
+        res = graph.reach(starts, limit=limit, direction="from")
         _assert_same(res, _reference_reverse(graph, starts, limit))
+
+    @pytest.mark.parametrize("method", ["reach", "reach_table", "reach_k"])
+    def test_invalid_direction(self, graph, method):
+        with pytest.raises(ValueError, match="direction must be 'to' or 'from'"):
+            if method == "reach_table":
+                graph.reach_table([0], 10, direction="back")
+            else:
+                getattr(graph, method)(pd.Series([0.0], index=[0]), direction="back")
 
     def test_undirected_is_reach(self):
         g = GRAPHS["undirected_multi"]()
         starts = pd.Series([0.0, 2.0], index=[0, 240])
-        pd.testing.assert_series_equal(g.reach(starts, reverse=True), g.reach(starts))
+        pd.testing.assert_series_equal(
+            g.reach(starts, direction="from"), g.reach(starts)
+        )
 
     def test_table_combine_is_reach(self, graph):
-        table = graph.reach_table([0, 240, 480], limit=20, reverse=True)
-        assert table.reverse
+        table = graph.reach_table([0, 240, 480], limit=20, direction="from")
+        assert table.direction == "from"
         starts = _grouped([("a", 0, 1.0), ("a", 480, 0.0), ("b", 240, 2.0)])
         res = table.combine(starts, limit=15)
-        ref = graph.reach(starts, limit=15, reverse=True)
+        ref = graph.reach(starts, limit=15, direction="from")
         pd.testing.assert_index_equal(res.index, ref.index)
         assert np.allclose(res, ref, rtol=1e-6, atol=0)
 
@@ -300,7 +310,7 @@ class TestReachTable:
             assert np.allclose(res, ref, rtol=1e-6, atol=0)
 
     def test_combine_without_groups(self, graph):
-        table = graph.reach_table(pd.Index([0, 240]), limit=False)
+        table = graph.reach_table(pd.Index([0, 240]), limit=None)
         starts = pd.Series([1.0, 0.0], index=[0, 240])
         res = table.combine(starts)
         ref = graph.reach(starts)
@@ -314,7 +324,7 @@ class TestReachTable:
         res = table.combine(starts, cap=8)
         ref = {}
         for start, cost in starts.items():
-            iso = graph.isochrones(pd.Series([8.0], index=[start]), limit=True)
+            iso = graph.isochrones([start], limit=8)
             for (_, node), d in iso.items():
                 ref[node] = min(ref.get(node, np.inf), cost + d)
         _assert_same(res, ref, rtol=1e-6)
@@ -338,7 +348,7 @@ class TestReachTable:
 
     def test_to_series_is_isochrones(self, graph):
         table = graph.reach_table([0, 240], limit=12)
-        iso = graph.isochrones(pd.Series([12.0, 12.0], index=[0, 240]), limit=True)
+        iso = graph.isochrones([0, 240], limit=12)
         res = table.to_series()
         assert res.index.names == ["start", "node"]
         _assert_same(res, iso.to_dict(), rtol=1e-6)
@@ -362,7 +372,7 @@ class TestReachTable:
             pd.Series([1, 1, 2]),
             weights=pd.Series([2.0, 1.0, 1.0]),
         )
-        table = g.reach_table([0], limit=False)
+        table = g.reach_table([0], limit=None)
         assert table.to_series().to_dict() == {(0, 0): 0.0, (0, 1): 1.0, (0, 2): 2.0}
 
     def test_empty(self, graph):

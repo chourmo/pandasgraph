@@ -1,11 +1,11 @@
-"""Tests for MergeIds and filter_components, used by urbanstreets."""
+"""Tests for merge_chains and filter_components, used by urbanstreets."""
 
 import itertools
 
 import pandas as pd
 import pytest
 
-from pandasgraph import MergeIds, PandasGraph, filter_components
+from pandasgraph import PandasGraph, filter_components, merge_chains, undirected_degrees
 
 S, T = "source", "target"
 
@@ -19,9 +19,9 @@ def chain_edges(nodes, flips):
 
 
 def merge(df: pd.DataFrame) -> pd.DataFrame:
-    """MergeIds as urbanstreets uses it: reverse flagged edges, sort by id and pos."""
+    """merge_chains as urbanstreets uses it: flip flagged edges, sort by id, pos."""
     df = df.copy()
-    df[["id", "pos", "reversed"]] = MergeIds(df, S, T).ids()
+    df[["id", "pos", "reversed"]] = merge_chains(df, S, T)
     rev = df["reversed"].astype(bool)
     df.loc[rev, [S, T]] = df.loc[rev, [T, S]].to_numpy()
     return df.sort_values(["id", "pos"])
@@ -43,7 +43,7 @@ BRANCHES = {
 }
 
 
-# ------------------------------------------------------------------ MergeIds
+# -------------------------------------------------------------- merge_chains
 @pytest.mark.parametrize("branches", BRANCHES.values(), ids=BRANCHES.keys())
 @pytest.mark.parametrize("flips", list(itertools.product([False, True], repeat=3)))
 def test_chain_any_direction(flips, branches):
@@ -61,7 +61,7 @@ def test_long_chain_first_edge():
         + [(1, 10), (1, 11), (6, 60), (6, 61)],
         columns=[S, T],
     )
-    ids = MergeIds(df, S, T).ids()
+    ids = merge_chains(df, S, T)
     chain = ids.iloc[:5]
     assert chain["id"].nunique() == 1
     # all five edges are travelled the same way
@@ -71,17 +71,17 @@ def test_long_chain_first_edge():
 def test_keeps_index_labels():
     edges = chain_edges([1, 2, 3, 4], [False, True, False]) + [(4, 40), (4, 41)]
     df = pd.DataFrame(edges, columns=[S, T], index=[0, 7, 3, 12, 5])
-    ids = MergeIds(df, S, T).ids()
+    ids = merge_chains(df, S, T)
     assert ids.index.equals(df.index)
     assert_chains_follow(merge(df))
-    dropped = MergeIds(df, S, T).ids(dropna=True)
+    dropped = merge_chains(df, S, T, dropna=True)
     assert set(dropped.index) == {0, 7, 3}
 
 
 def test_no_chain():
     # no node of degree 2 next to a branch: nothing to merge, no error
     df = pd.DataFrame([(1, 2), (1, 3), (1, 4)], columns=[S, T])
-    ids = MergeIds(df, S, T).ids()
+    ids = merge_chains(df, S, T)
     assert ids.index.equals(df.index)
     assert sorted(ids["id"]) == [0, 1, 2]
     assert (ids["pos"] == 0).all() and (~ids["reversed"].astype(bool)).all()
@@ -90,7 +90,7 @@ def test_no_chain():
 def test_path_without_branch():
     # an isolated path has no branch to start from: each edge stays alone
     df = pd.DataFrame(chain_edges([1, 2, 3, 4], [False] * 3), columns=[S, T])
-    ids = MergeIds(df, S, T).ids()
+    ids = merge_chains(df, S, T)
     assert ids["id"].nunique() == 3
 
 
@@ -106,21 +106,21 @@ def two_components(small_first: bool) -> pd.DataFrame:
 def test_filter_components_default_keeps_largest(small_first):
     df = two_components(small_first)
     graph = PandasGraph(df[S], df[T])
-    kept = filter_components(df, S, T, graph)
+    kept = filter_components(df, S, T, graph=graph)
     assert len(kept) == 5 and kept[S].min() == 1
 
 
 def test_filter_components_min_size():
     df = two_components(small_first=True)
     # sizes are in nodes: 3 for the small component, 6 for the main one
-    assert len(filter_components(df, S, T, comp_size=3)) == 7
-    assert len(filter_components(df, S, T, comp_size=4)) == 5
+    assert len(filter_components(df, S, T, min_size=3)) == 7
+    assert len(filter_components(df, S, T, min_size=4)) == 5
 
 
 def test_undirected_degrees_columns():
-    """MergeIds.undirected_degrees names columns with _degree, aligned on data."""
+    """undirected_degrees names columns with the suffix, aligned on df."""
     df = pd.DataFrame({S: [0, 1, 1], T: [1, 2, 3]}, index=[10, 20, 30])
-    deg = MergeIds(df, S, T).undirected_degrees()
+    deg = undirected_degrees(df, S, T, suffix="_degree")
     assert list(deg.columns) == ["source_degree", "target_degree"]
     assert deg.to_dict("list") == {
         "source_degree": [1, 3, 3],

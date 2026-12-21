@@ -79,5 +79,5 @@ class TestComponentsFunction:
     def test_missing_target(self):
         from pandasgraph import components
 
-        with pytest.raises(ValueError, match="Target column"):
+        with pytest.raises(ValueError, match="target is needed"):
             components(self._edges(), "source", None)

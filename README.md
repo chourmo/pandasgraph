@@ -36,7 +36,7 @@ edges = pd.DataFrame(
 g = PandasGraph(edges["source"], edges["target"], weights=edges["length"])
 ```
 
-The graph is **directed** when both `forward` and `backward` are given: boolean Series telling whether each edge can be travelled from source to target, and from target to source. `reverse_weights` gives the weight in the backward direction; without it, an edge costs `weights` in both directions. Without `weights`, every edge costs 1. `forward` and `backward` are booleans, or integers read as booleans; missing values are `False`. Giving only one of them raises a `ValueError`. Weights of the arcs that can be travelled must be finite and non-negative: a `NaN`, an `inf` or a negative weight raises a `ValueError`, but a one-way edge may have any reverse weight.
+The graph is **directed** when both `forward` and `backward` are given, or with `directed=True`, which makes every edge a one-way arc from source to target. `forward` and `backward` are boolean Series telling whether each edge can be travelled from source to target, and from target to source. Arguments after `sources` and `targets` are given by keyword. `reverse_weights` gives the weight in the backward direction; without it, an edge costs `weights` in both directions. Without `weights`, every edge costs 1. `forward` and `backward` are booleans, or integers read as booleans; missing values are `False`. Giving only one of them raises a `ValueError`. Weights of the arcs that can be travelled must be finite and non-negative: a `NaN`, an `inf` or a negative weight raises a `ValueError`, but a one-way edge may have any reverse weight.
 
 ```python
 g = PandasGraph(
@@ -49,67 +49,77 @@ g = PandasGraph(
 )
 ```
 
-`graph_with_mask(df, "source", "target", weights="length", mask=...)` builds a graph from the columns of a DataFrame, keeping only the rows selected by a boolean mask.
+`PandasGraph.from_frame` builds a graph from a DataFrame of edges, one row per edge. Each argument is a column name, a Series with the index of the DataFrame, or an array; `source` and `target` default to the `"source"` and `"target"` columns, and `mask` keeps only some rows:
+
+```python
+g = PandasGraph.from_frame(edges, weights="length", mask=edges["length"] < 5)
+g = PandasGraph.from_frame(edges, directed=True)
+```
 
 ## Graph properties
 
 ```python
-g.nodes          # Series of node ids
-g.edges()        # DataFrame of source / target pairs, both directions if directed
-g.degree()       # Series: number of edges per node
-g.in_degree()    # directed graphs: also out_degree() and in_out_degree()
-g.deadends()     # array of nodes with a single edge
-g.components()   # Series: connected component id per node
+g.nodes                 # Index of node ids, named "node"
+g.matrix                # scipy sparse array, indexed by internal node numbers
+g.edges()               # DataFrame of source / target pairs, both directions if directed
+g.degree()              # Series: number of edges per node
+g.in_degree()           # directed graphs: also out_degree() and in_out_degree()
+g.deadends()            # Index of the nodes with a single edge
+g.components()          # Series: connected component id per node
+g.component_deadends()  # Series: list of dead ends per component
 ```
 
 ## Shortest distances and paths
 
-Pairs are a Series with a MultiIndex of node ids: sources on the first level, targets on the second, with any names. Its values are distances, used as limits when `limit=True`.
+Pairs are a MultiIndex of node ids: sources on the first level, targets on the second, with any names.
 
 ```python
-pairs = pd.Series(
-    [5.0, 5.0],
-    index=pd.MultiIndex.from_tuples([(10, 40), (10, 60)], names=["source", "target"]),
-)
+pairs = pd.MultiIndex.from_tuples([(10, 40), (10, 60)], names=["source", "target"])
 
 g.shortest_distances(pairs)
-#                distance  base_distance
+#                cost
 # source target
-# 10     40           4.0            5.0
-#        60           9.0            5.0
+# 10     40       4.0
+#        60       9.0
 
-g.shortest_paths(pairs, limit=True)
-#                distance              path  base_distance
+g.shortest_paths(pairs, limit=5)
+#                cost           path
 # source target
-# 10     40           4.0  [10, 20, 30, 40]            5.0
+# 10     40       4.0  [10 20 30 40]
 ```
 
 `limit` can be:
 
-- `False` (default): no limit;
-- a number: the same maximum distance for every pair, pair values are ignored;
-- `True`: each pair's own value is its maximum distance.
+- `None` (default): no limit;
+- a number: the same maximum cost for every pair;
+- a Series of maximum costs, one per pair: with the index of the pairs, or indexed by unique pairs, in any order.
 
-With a limit, pairs further apart than their maximum distance are dropped. Without a limit, a pair with no path gets an `inf` distance in `shortest_distances`, and is dropped from `shortest_paths`. A pair at distance 0 is kept by both.
+```python
+g.shortest_paths(pairs, limit=pd.Series([3.0, 10.0], index=pairs))
+#                cost              path
+# source target
+# 10     60       9.0  [10 20 30 50 60]
+```
+
+With a limit, pairs further apart than their maximum cost are dropped. Without a limit, a pair with no path gets an `inf` cost in `shortest_distances`, and is dropped from `shortest_paths`. A pair at cost 0 is kept by both.
 
 Results keep the order of the pairs, one row per pair, duplicated pairs included. `path` is a pyarrow list of node ids (`list<int64>[pyarrow]` for integer ids, `list<string>[pyarrow]` for text), from source to target: `paths["path"].list.len()` gives the number of nodes, `paths.explode("path")` one row per node.
 
-Dijkstra computes a row of distances to every node for each source. To bound memory, sources are computed by chunks, as many as fit in 256 MiB by default: `chunk_size` sets the number of sources per chunk, in `shortest_distances`, `shortest_paths` and `isochrones`.
+Dijkstra computes a row of costs to every node for each source. To bound memory, sources are computed by chunks, as many as fit in 256 MiB by default: `chunk_size` sets the number of sources per chunk, in `shortest_distances`, `shortest_paths` and `isochrones`.
 
 ## Isochrones
 
-`isochrones` gives the distance from start nodes to every node they reach. Starts are a Series with node ids as index and maximum distances as values; `limit` works as above.
+`isochrones` gives the cost from start nodes, a list, an array or an Index of node ids, to every node they reach. `limit` is `None`, a number, or a Series of maximum costs indexed by start ids. The result is a Series `cost` indexed by `start` and `node`, in the order of the starts.
 
 ```python
-starts = pd.Series([3.5, 1.0], index=pd.Index([10, 60], name="source"))
-
-g.isochrones(starts, limit=True)
-# source  target
-# 10      10        0.0
-#         20        1.0
-#         30        3.0
-# 60      50        1.0
-#         60        0.0
+g.isochrones([10, 60], limit=pd.Series({10: 3.5, 60: 1.0}))
+# start  node
+# 10     10      0.0
+#        20      1.0
+#        30      3.0
+# 60     50      1.0
+#        60      0.0
+# Name: cost, dtype: float64
 ```
 
 ## Reach from several starts
@@ -132,12 +142,12 @@ g.reach(starts, limit=4)
 
 Each search is a single Dijkstra from a virtual source linked to its starts. Results are ordered by group, in order of first appearance, then by node id. `chunk_size` sets the number of groups computed at once.
 
-`reverse=True` gives instead the cost from each node to the starts: on a directed graph, the time to the nearest equipment of each group, one-way streets included. It is the same as `reverse=False` on an undirected graph, and `reach_table`, `reach_points` and `points_reach_table` take it too.
+`direction` sets the direction of the costs: `"to"` (default) from the starts to each node, `"from"` from each node to the starts: on a directed graph, the time to the nearest equipment of each group, one-way streets included. Both are the same on an undirected graph. `reach_table`, `reach_k`, `reach_points` and `points_reach_table` take it too. `aggregate` has the same argument, seen from the node that aggregates, with `"from"` as default.
 
 ```python
 equipments = pd.Series(0.0, index=pd.MultiIndex.from_arrays(
     [["school", "school", "pharmacy"], [20, 50, 40]], names=["type", "node"]))
-g.reach(equipments, limit=900, reverse=True)   # (type, node) -> time to the nearest
+g.reach(equipments, limit=900, direction="from")   # (type, node) -> time to the nearest
 ```
 
 When the same starts are used many times with different costs, `reach_table` computes the distances from each start once, up to a limit, and `combine` adds the start costs without a new search:
@@ -154,13 +164,13 @@ table.nbytes                              # memory of the table
 
 ## Nearest starts
 
-`reach_k` gives the `k` nearest starts of every node and their costs, as pandana `nearest_pois`: the 3 nearest pharmacies, the nearest school of each type... Starts are given as in `reach`, a Series of start costs indexed by node ids, or by `(group, node)` ids for the nearest starts of each group. With `reverse=True`, costs are from each node to the starts, the usual case for the time to the nearest equipment on a directed graph.
+`reach_k` gives the `k` nearest starts of every node and their costs, as pandana `nearest_pois`: the 3 nearest pharmacies, the nearest school of each type... Starts are given as in `reach`, a Series of start costs indexed by node ids, or by `(group, node)` ids for the nearest starts of each group. With `direction="from"`, costs are from each node to the starts, the usual case for the time to the nearest equipment on a directed graph.
 
 ```python
 equipments = pd.Series(0.0, index=pd.MultiIndex.from_arrays(
     [["school", "school", "pharmacy"], [20, 50, 40]], names=["type", "node"]))
 
-g.reach_k(equipments, k=2, limit=9, reverse=True)
+g.reach_k(equipments, k=2, limit=9, direction="from")
 #                   start  cost
 # type   node rank
 # school 10   1        20   1.0
@@ -215,6 +225,9 @@ from pandasgraph import GeoPandasGraph
 g = GeoPandasGraph.from_lines(roads, "from", "to", weights="time")
 g = GeoPandasGraph.from_lines(roads, weights="time", directed=True)  # one-way lines
 g = GeoPandasGraph.from_lines(roads, None, None, tolerance=0.5)      # ids by topology
+
+# from node ids, and a GeoSeries of points indexed by node id
+g = GeoPandasGraph(sources, targets, node_points=points, weights=times)
 ```
 
 A node's point is the first or last point of the first line that has it, sources first. Arcs with a `NaN` or infinite weight are dropped, and so are lines left without any arc, so points are only snapped to nodes that lead somewhere. `directed=True` makes each line a one-way arc from source to target; otherwise `forward` and `backward` work as in `PandasGraph`. `mask` keeps only some lines.
@@ -234,11 +247,11 @@ g.reach_points(stops, costs="time", limit=1800, group="origin")
 #    origin  node   cost  geometry
 ```
 
-`points_reach_table` computes once the costs from each point, snap included, up to a limit. `combine(labels, costs, limit, cap, group)` then adds point costs without a new search. `cap` bounds the cost from each point, snap included. Labels that are not in the table are ignored, and so are points without a node.
+`points_reach_table` computes once the costs from each point, snap included, up to a limit. `combine(labels, costs=..., limit=..., cap=..., group=...)` then adds point costs without a new search. `cap` bounds the cost from each point, snap included. Labels that are not in the table are ignored, and so are points without a node.
 
 ```python
 table = g.points_reach_table(stops, 900, max_snap=400, snap_speed=1.1)
-table.combine(["s1", "s2"], [120.0, 300.0], limit=1800, cap=600)
+table.combine(["s1", "s2"], costs=[120.0, 300.0], limit=1800, cap=600)
 ```
 
 `aggregate_points` snaps points to their nearest node, then runs `aggregate` on some of their columns. Points further than `max_snap` from any node are ignored, with a warning. With a list of distances, columns are named `{column}_{distance}`:
@@ -272,10 +285,24 @@ g = PandasGraph(sources, targets, weights=lines.length)
 
 ## Other helpers
 
+These functions take a DataFrame of edges and its source and target columns. They build an undirected graph of the edges, or use the one given as `graph=`.
+
+- `components(df, "source", "target")`: component id of each edge.
 - `undirected_degrees(df, "source", "target")`: degrees of the source and target node of each edge, aligned on `df`.
-- `is_deadend(sources, targets, graph)`: boolean mask of edges touching a dead end.
-- `filter_components(df, "source", "target", comp_size=...)`: keep the edges of the components with at least `comp_size` nodes. With the default `comp_size=0`, keep the largest component only.
-- `MergeIds(df, "source", "target").ids()`: group edges forming chains without branches, joined at nodes of degree 2. For each edge, returns the chain `id`, its position `pos` in the chain, and `reversed`, true when the edge must be reversed to follow the chain. Chains start at a branch: an isolated path without any branch is not merged.
+- `is_deadend(df, "source", "target")`: boolean mask of edges touching a dead end.
+- `filter_components(df, "source", "target", min_size=...)`: keep the edges of the components with at least `min_size` nodes. With the default `min_size=None`, keep the largest component only.
+- `merge_chains(df, "source", "target")`: group edges forming chains without branches, joined at nodes of degree 2. For each edge, returns the chain `id`, its position `pos` in the chain, and `reversed`, true when the edge must be reversed to follow the chain. Chains start at a branch: an isolated path without any branch is not merged.
+
+## Upgrading to 1.0
+
+pandasgraph 0.16 introduces the 1.0 API, and keeps the 0.x forms with a `PandasGraphDeprecationWarning`, a `DeprecationWarning`; 1.0 removes them. To find them, turn the warning into an error in your tests, for example with pytest:
+
+```toml
+[tool.pytest.ini_options]
+filterwarnings = ["error::pandasgraph.PandasGraphDeprecationWarning"]
+```
+
+See [CHANGELOG.md](CHANGELOG.md) for each change and its replacement.
 
 ## Development
 

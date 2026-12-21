@@ -9,7 +9,7 @@ dependencies = [
 ]
 name = "pandasgraph"
 requires-python = ">= 3.11"
-version = "0.15.0"
+version = "0.16.0"
 description = "A class and helper functions to create and use a scipy graph from an edge-based pandas dataframe"
 license = "MIT"
 readme = "README.md"
@@ -61,14 +61,19 @@ select = ["E", "W", "F", "I", "B", "UP"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 # pandas 4 deprecations fail the tests instead of passing silently
-filterwarnings = ["error::pandas.errors.Pandas4Warning"]
+# pandas 4 deprecations, and the deprecated pandasgraph API, fail the tests:
+# the tests of deprecations catch their warnings
+filterwarnings = [
+  "error::pandas.errors.Pandas4Warning",
+  "error::pandasgraph.PandasGraphDeprecationWarning",
+]
 
 [tool.pixi.package.build]
 backend = { name = "pixi-build-python", version = "0.*" }
 
 [tool.pixi.package]
 name = "pandasgraph"
-version = "0.15.0"
+version = "0.16.0"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"

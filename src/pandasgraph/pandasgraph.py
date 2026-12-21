@@ -6,22 +6,29 @@ import pyarrow as pa
 import scipy.sparse as ss
 import scipy.sparse.csgraph as sc
 
+from pandasgraph._deprecation import deprecated, direction_of, keyword_only
 from pandasgraph.aggregate import aggregate as _aggregate
 from pandasgraph.nearest import reach_k as _reach_k
 from pandasgraph.utils import csr_to_source_target
 
 
-def _optional_column(
-    df: pd.DataFrame, col: str | None, mask: pd.Series | None = None
-) -> pd.Series | None:
-
-    if col is None:
+def _column_values(df: pd.DataFrame, value, name: str):
+    """One value per row of df: a column name, a Series with the index of
+    df, an array or list of the same length; None stays None"""
+    if value is None:
         return None
-    if col not in df.columns:
-        raise ValueError(f"Column {col} not found in DataFrame.")
-    if mask is not None:
-        return df.loc[mask, col]
-    return df[col]
+    if isinstance(value, str):
+        if value not in df.columns:
+            raise ValueError(f"Column {value} not found for {name}")
+        return df[value]
+    if isinstance(value, pd.Series):
+        if not value.index.equals(df.index):
+            raise ValueError(f"{name} must have the index of df")
+        return value
+    arr = np.asarray(value)
+    if arr.ndim != 1 or len(arr) != len(df):
+        raise ValueError(f"{name} must have one value per row of df")
+    return pd.Series(arr, index=df.index)
 
 
 def graph_with_mask(
@@ -34,16 +41,17 @@ def graph_with_mask(
     reverse_weights: str | None = None,
     mask: pd.Series | None = None,
 ) -> "PandasGraph":
-    """Create a PandasGraph from the columns of df, named by the other
-    arguments, keeping only the rows selected by the boolean mask"""
-
-    return PandasGraph(
-        _optional_column(df, source, mask),
-        _optional_column(df, target, mask),
-        _optional_column(df, forward, mask),
-        _optional_column(df, backward, mask),
-        _optional_column(df, weights, mask),
-        _optional_column(df, reverse_weights, mask),
+    """Deprecated: use PandasGraph.from_frame"""
+    deprecated("graph_with_mask is replaced by PandasGraph.from_frame")
+    return PandasGraph.from_frame(
+        df,
+        source,
+        target,
+        forward=forward,
+        backward=backward,
+        weights=weights,
+        reverse_weights=reverse_weights,
+        mask=mask,
     )
 
 
@@ -52,21 +60,25 @@ class PandasGraph:
     indexed by node ids
 
     Attributes :
-        G : scipy sparse array of the graph, indexed by internal node indices
-        nodes : pd.Series of node ids
+        matrix : scipy sparse array of the graph, indexed by internal node
+            indices
+        nodes : pd.Index of node ids
         directed : if graph is directed
         weighted : if graph has weights
         multigraph : if duplicated source-target arcs exist
     """
 
+    @keyword_only(3, "forward", "backward", "weights", "reverse_weights")
     def __init__(
         self,
         sources: pd.Series,
         targets: pd.Series,
+        *,
         forward: pd.Series | None = None,
         backward: pd.Series | None = None,
         weights: pd.Series | None = None,
         reverse_weights: pd.Series | None = None,
+        directed: bool | None = None,
     ):
         """Create a PandasGraph instance, all Series must have the same length
         Arguments :
@@ -81,6 +93,9 @@ class PandasGraph:
               None, the graph is unweighted and every arc costs 1
             - reverse_weights : Optional Series of numbers, cost of backward
               arcs. If None, backward arcs cost their weights
+            - directed : None (default) for directed if forward and backward
+              are given; True without forward and backward for one-way arcs
+              from source to target; False for undirected
 
         Series are matched by index labels: the other Series must have the
         index of sources, in any order. Arrays are matched by position.
@@ -88,6 +103,16 @@ class PandasGraph:
         Weights of the arcs that can be travelled must be finite and
         non-negative: a NaN, an inf or a negative weight raises a ValueError.
         """
+
+        if (forward is None) != (backward is None):
+            raise ValueError(
+                "Give both forward and backward for a directed graph, or neither"
+            )
+        if directed is False and forward is not None:
+            raise ValueError("forward and backward make a directed graph")
+        if directed and forward is None:
+            forward = np.ones(len(sources), dtype=bool)
+            backward = np.zeros(len(sources), dtype=bool)
 
         if not isinstance(sources, pd.Series):
             sources = pd.Series(self._column("sources", sources, len(sources)))
@@ -100,10 +125,6 @@ class PandasGraph:
 
         if reverse_weights is not None and weights is None:
             raise ValueError("reverse_weights needs weights")
-        if (forward is None) != (backward is None):
-            raise ValueError(
-                "Give both forward and backward for a directed graph, or neither"
-            )
         self._check_ids("sources", sources)
         self._check_ids("targets", targets)
         forward = self._directions("forward", forward)
@@ -153,7 +174,56 @@ class PandasGraph:
         self._internal_map = self._make_internal_map(self._external_map)
 
         size = n if dummy_sources is None else n + len(dummy_sources)
-        self.G = ss.csr_array((data, (rows, cols)), shape=(size, size))
+        self.matrix = ss.csr_array((data, (rows, cols)), shape=(size, size))
+
+    @classmethod
+    @keyword_only(4, "forward", "backward", "weights", "reverse_weights")
+    def from_frame(
+        cls,
+        df: pd.DataFrame,
+        source: str | pd.Series | np.ndarray = "source",
+        target: str | pd.Series | np.ndarray = "target",
+        *,
+        forward: str | pd.Series | np.ndarray | None = None,
+        backward: str | pd.Series | np.ndarray | None = None,
+        weights: str | pd.Series | np.ndarray | None = None,
+        reverse_weights: str | pd.Series | np.ndarray | None = None,
+        directed: bool | None = None,
+        mask: str | pd.Series | np.ndarray | None = None,
+    ) -> "PandasGraph":
+        """Create a graph from a DataFrame of edges, one row per edge.
+
+        Arguments, each a column name, a Series with the index of df or an
+        array, or None:
+            source, target : node ids
+            forward, backward, weights, reverse_weights, directed : as in
+                PandasGraph
+            mask : booleans, keep only these rows
+        """
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError("df must be a DataFrame")
+        values = {
+            name: _column_values(df, value, name)
+            for name, value in (
+                ("sources", source),
+                ("targets", target),
+                ("forward", forward),
+                ("backward", backward),
+                ("weights", weights),
+                ("reverse_weights", reverse_weights),
+            )
+        }
+        if mask is not None:
+            keep = _column_values(df, mask, "mask")
+            keep = keep.fillna(False).astype(bool).to_numpy()
+            values = {k: v if v is None else v.loc[keep] for k, v in values.items()}
+        return cls(**values, directed=directed)
+
+    @property
+    def G(self) -> ss.csr_array:
+        """Deprecated: the matrix attribute"""
+        deprecated("G is renamed matrix")
+        return self.matrix
 
     @staticmethod
     def _column(name: str, values, length: int) -> np.ndarray:
@@ -326,8 +396,9 @@ class PandasGraph:
             raise ValueError(f"Nodes not in graph: {ids.tolist()}")
         return internal.astype(np.int64, copy=False)
 
+    @keyword_only(2, "guard")
     def to_external(
-        self, ids: pd.Series | np.ndarray | list | None, guard=None
+        self, ids: pd.Series | np.ndarray | list | None, *, guard=None
     ) -> np.ndarray:
         """Convert internal indices to node ids, keeping guard values unchanged"""
 
@@ -349,21 +420,24 @@ class PandasGraph:
         """Return a Series of values given for all internal nodes, with node
         ids as index"""
         # multigraph dummy nodes come after the real ones
-        return pd.Series(data=values[: self._n_real], index=self._external_map)
+        return pd.Series(
+            data=values[: self._n_real],
+            index=pd.Index(self._external_map, name="node"),
+        )
 
     # ----------------------------------------------------------------------------------
     # Graph properties
 
     @property
-    def nodes(self):
-        """Return a Series of node ids, indexed by internal index, in order of
-        first appearance in the edges"""
-        return pd.Series(self._external_map)
+    def nodes(self) -> pd.Index:
+        """Index of the node ids, in order of first appearance in the edges"""
+        return pd.Index(self._external_map, name="node")
 
-    def edges(self, source_name="source", target_name="target"):
+    @keyword_only(1, "source_name", "target_name")
+    def edges(self, *, source_name="source", target_name="target"):
         """Return a DataFrame of source / target pairs, one per arc: both
         directions of a two-way edge in a directed graph"""
-        _source, _target = csr_to_source_target(self.G)
+        _source, _target = csr_to_source_target(self.matrix)
 
         if self.multigraph:
             # an arc source -> dummy -> target is given once, from the dummy
@@ -392,9 +466,9 @@ class PandasGraph:
         in-degree = column-index histogram (bincount). Both are O(nnz) and avoid
         the O(nnz log nnz) np.unique used by the old csr_to_source_target path.
         """
-        n = self.G.shape[0]
-        out = np.diff(self.G.indptr)
-        inn = np.bincount(self.G.indices, minlength=n)
+        n = self.matrix.shape[0]
+        out = np.diff(self.matrix.indptr)
+        inn = np.bincount(self.matrix.indices, minlength=n)
         return inn, out
 
     def in_out_degree(self) -> tuple[pd.Series, pd.Series]:
@@ -417,18 +491,11 @@ class PandasGraph:
         _, out = self._csr_degrees()
         return self._node_series(out)
 
-    def deadends(self) -> np.ndarray:
-        """Return array of deadend nodes :
-        - if non directed, degree = 1
-        - else: total degree (in + out) equals 1 (pure source or pure sink)"""
-
-        if not self.directed:
-            deg = self.degree()
-            return deg.loc[deg == 1].index.values
-
-        in_deg, out_deg = self.in_out_degree()
-        total = in_deg + out_deg
-        return total.loc[total == 1].index.values
+    def deadends(self) -> pd.Index:
+        """Index of the dead-end nodes: nodes with a single arc, in or out
+        (in a directed graph, a two-way cul-de-sac has two arcs)"""
+        deg = self.degree()
+        return deg.index[deg.to_numpy() == 1]
 
     # ----------------------------------------------------------------------------------
     # Algorithms
@@ -437,21 +504,36 @@ class PandasGraph:
     def components(self) -> pd.Series:
         """Return a Series of weakly connected component ids, node id as index"""
         _, comp = sc.connected_components(
-            self.G, self.directed, connection="weak", return_labels=True
+            self.matrix, self.directed, connection="weak", return_labels=True
         )
         return self._node_series(values=comp).sort_index()
 
-    def component_border_nodes(self, components: pd.Series | None = None) -> pd.Series:
-        """Return a Series with list of border nodes with component id as index"""
+    def component_deadends(self, *, components: pd.Series | None = None) -> pd.Series:
+        """Dead-end nodes of each component.
 
-        if components is None:
-            _comp = self.components()
-        else:
-            _comp = components
+        Arguments:
+            components : component id of each node, as given by components(),
+                computed if None
+
+        Returns:
+            Series "node" of lists of dead-end node ids, indexed by component
+            id ("component"), components without dead ends left out
+        """
+        comp = self.components() if components is None else components
+        ends = self.deadends()
+        res = pd.Series(ends, index=comp.loc[ends].to_numpy(), name="node")
+        res.index.name = "component"
+        return res.groupby(level=0).agg(list)
+
+    def component_border_nodes(
+        self, components: pd.Series | None = None
+    ) -> pd.DataFrame:
+        """Deprecated: use component_deadends"""
+        deprecated("component_border_nodes is replaced by component_deadends")
+        _comp = self.components() if components is None else components
         _comp = _comp.to_frame("comp_id")
         _comp.index.name = "node_id"
         _comp = _comp.loc[self.deadends()].reset_index()
-
         return _comp.groupby("comp_id").agg(list)
 
     # ----------------------------------------------------------------------------------
@@ -465,27 +547,27 @@ class PandasGraph:
         """Number of sources computed at once: chunk_size, or as many as fit
         in _CHUNK_BYTES with row_bytes per node of a source's row"""
         if chunk_size is None:
-            return max(1, self._CHUNK_BYTES // (self.G.shape[0] * row_bytes))
+            return max(1, self._CHUNK_BYTES // (self.matrix.shape[0] * row_bytes))
         if chunk_size < 1:
             raise ValueError("chunk_size must be at least 1")
         return int(chunk_size)
 
-    def _pair_chunks(self, pairs: pd.Series, chunk_size: int):
+    def _pair_chunks(self, index: pd.MultiIndex, chunk_size: int):
         """Split pairs by chunks of their sources, without padding: the first
         index level is the source, the second the target.
 
         Yields, for each chunk, a tuple of:
             the internal indices of the chunk's sources
-            the positions of the chunk's pairs in pairs
+            the positions of the chunk's pairs in index
             the row of each pair's source in the chunk
             the internal index of each pair's target
         """
-        if len(pairs) == 0:
+        if len(index) == 0:
             return
 
-        codes, sources = pd.factorize(pairs.index.get_level_values(0).to_numpy())
+        codes, sources = pd.factorize(index.get_level_values(0).to_numpy())
         sources = self.to_internal(np.asarray(sources))
-        targets = self.to_internal(pairs.index.get_level_values(1).to_numpy())
+        targets = self.to_internal(index.get_level_values(1).to_numpy())
 
         # pairs ordered by source: a chunk of sources is a slice of order
         order = np.argsort(codes, kind="stable")
@@ -504,7 +586,7 @@ class PandasGraph:
     def _dijkstra(self, sources: np.ndarray, limit: float, predecessors: bool):
         """Distances, and predecessors if asked, from sources: one row each"""
         res = sc.dijkstra(
-            self.G,
+            self.matrix,
             directed=self.directed,
             indices=sources,
             limit=limit,
@@ -569,11 +651,12 @@ class PandasGraph:
         return pa.LargeListArray.from_arrays(offsets, values)
 
     @staticmethod
-    def _limit(limit: bool | float, per_value: bool = False) -> float:
-        """Maximum distance of a limit that is False (no limit) or a number.
-
-        per_value: the method also takes True, handled before"""
+    def _limit(limit: float | None) -> float:
+        """Maximum cost of a limit that is None (no limit) or a number"""
+        if limit is None:
+            return np.inf
         if limit is False:
+            deprecated("limit=False is replaced by limit=None")
             return np.inf
         if isinstance(limit, (int, float, np.integer, np.floating)) and not isinstance(
             limit, bool
@@ -581,276 +664,316 @@ class PandasGraph:
             if not limit >= 0:
                 raise ValueError(f"limit must be non-negative, not {limit}")
             return float(limit)
-        choices = "False, True" if per_value else "False"
-        raise ValueError(
-            f"limit must be {choices} or a non-negative number, not {limit!r}"
-        )
+        raise ValueError(f"limit must be None or a non-negative number, not {limit!r}")
 
     @staticmethod
-    def _filter_limit(df: pd.DataFrame, limit: float, per_pair: bool) -> pd.DataFrame:
-        """Drop the pairs further apart than their limit.
-
-        If per_pair, each pair's base_distance is its own limit, otherwise
-        limit is the same for every pair."""
-        if per_pair:
-            return df.loc[df.distance <= df.base_distance]
-        if np.isfinite(limit):
-            return df.loc[df.distance <= limit]
-        return df
+    def _per_item(limit: pd.Series, index: pd.Index) -> np.ndarray:
+        """Maxima of limit for each entry of index: a Series with the same
+        index, or with unique labels covering it"""
+        if limit.index.equals(index):
+            values = limit.to_numpy(dtype=np.float64, na_value=np.nan)
+        elif limit.index.is_unique:
+            values = limit.reindex(index).to_numpy(dtype=np.float64, na_value=np.nan)
+        else:
+            raise ValueError("limit must have the index of the pairs or starts")
+        if not (np.isfinite(values) & (values >= 0)).all():
+            raise ValueError(
+                "limit must have a finite, non-negative value for every pair or start"
+            )
+        return values
 
     @staticmethod
-    def _limit_bins(pairs: pd.Series) -> pd.DataFrame:
-        """Pairs as a _values column, and a _bin column grouping the sources
-        with similar maximum distances, so that dijkstra stops early for the
-        sources with a small maximum"""
-        res = pairs.to_frame("_values")
-        maxima = pairs.groupby(level=0, sort=False).max()
-        bins = pd.cut(maxima, min(25, len(maxima)))
-        res["_bin"] = bins.reindex(index=res.index, level=0)
-        return res
+    def _limit_groups(keys: np.ndarray, maxima: np.ndarray):
+        """Groups of entries whose key (a source or a start) has a similar
+        maximum, so that dijkstra stops early for small maxima.
 
-    def _base_shortest_paths(
+        Yields the positions of each group, and its largest maximum"""
+        if len(keys) == 0:
+            return
+        codes, _ = pd.factorize(keys)
+        key_max = np.zeros(codes.max() + 1 if len(codes) else 0)
+        np.maximum.at(key_max, codes, maxima)
+        bins = pd.cut(key_max, min(25, len(key_max))).codes
+        group = bins[codes]
+        for g in np.unique(group):
+            pos = np.flatnonzero(group == g)
+            yield pos, float(maxima[pos].max())
+
+    def _pair_arguments(self, pairs, limit, method: str):
+        """Pairs index, maxima of each pair (None) and limit; and the values
+        of pairs given as a deprecated Series (None)"""
+        old = None
+        if isinstance(pairs, pd.Series):
+            deprecated(
+                f"{method}: give pairs as a MultiIndex, and their maxima as "
+                "limit; the column distance becomes cost, base_distance is "
+                "dropped"
+            )
+            old = pairs.to_numpy()
+            if limit is True:
+                limit = pd.Series(old, index=pairs.index)
+            pairs = pairs.index
+        if not isinstance(pairs, pd.MultiIndex) or pairs.nlevels != 2:
+            raise TypeError("pairs must be a MultiIndex of (source, target) node ids")
+        if limit is True:
+            raise ValueError("limit=True is replaced by a Series of maxima as limit")
+        if isinstance(limit, pd.Series):
+            return pairs, self._per_item(limit, pairs), np.inf, old
+        return pairs, None, self._limit(limit), old
+
+    def _base_shortest(
         self,
-        pairs: pd.Series,
-        limit: float = np.inf,
-        per_pair: bool = False,
-        chunk_size: int | None = None,
-    ) -> pd.DataFrame:
-        values = pairs.to_numpy()
-        # distances and predecessors: 8 + 4 bytes per node of a source's row
-        size = self._chunk_size(chunk_size, 12)
+        index: pd.MultiIndex,
+        maxima: np.ndarray | None,
+        limit: float,
+        chunk_size: int | None,
+        paths: bool,
+    ):
+        """Costs, and paths if asked, of the pairs of index.
 
-        positions, distances, nodes, counts = [], [], [], []
-        for sources, pos, rows, targets in self._pair_chunks(pairs, size):
-            dist, pred = self._dijkstra(sources, limit, predecessors=True)
+        Returns the positions of the pairs kept, their costs, and their paths
+        as a pyarrow list array (None without paths). Without paths and
+        without limit, every pair is kept, at an inf cost if out of reach."""
+        # distances, and predecessors: 8 (+ 4) bytes per node of a row
+        size = self._chunk_size(chunk_size, 12 if paths else 8)
+        cost = np.full(len(index), np.inf)
+        positions, nodes, counts = [], [], []
+        for sources, pos, rows, targets in self._pair_chunks(index, size):
+            if paths:
+                dist, pred = self._dijkstra(sources, limit, predecessors=True)
+            else:
+                dist = self._dijkstra(sources, limit, predecessors=False)
             d = dist[rows, targets]
+            cost[pos] = d
+            del dist
+            if not paths:
+                continue
 
             # walk back only the pairs that are kept
             keep = np.isfinite(d)
-            if per_pair:
-                keep &= d <= values[pos]
-            pos, rows, targets, d = pos[keep], rows[keep], targets[keep], d[keep]
-
+            if maxima is not None:
+                keep &= d <= maxima[pos]
+            pos, rows, targets = pos[keep], rows[keep], targets[keep]
             path, count = self._walk_paths(pred, rows, targets)
+            del pred
             if self.multigraph:
                 # drop the dummy nodes of parallel edges
                 pair_id = np.repeat(np.arange(len(count)), count)
                 real = path < self._n_real
                 path = path[real]
                 count = np.bincount(pair_id[real], minlength=len(count))
-            path = self.to_external(path)
-
             positions.append(pos)
-            distances.append(d)
-            nodes.append(path)
+            nodes.append(self.to_external(path))
             counts.append(count)
-            # free the chunk's matrices before computing the next ones
-            del dist, pred
 
-        pos = np.concatenate(positions) if positions else np.zeros(0, np.int64)
-        order = np.argsort(pos, kind="stable")
-        pos = pos[order]
-        paths = self._list_array(
-            np.concatenate(nodes) if nodes else np.zeros(0, np.int64),
-            np.concatenate(counts) if counts else np.zeros(0, np.int64),
-        ).take(pa.array(order))
+        if not paths:
+            if maxima is not None:
+                keep = cost <= maxima
+            elif np.isfinite(limit):
+                keep = cost <= limit
+            else:
+                keep = np.ones(len(cost), dtype=bool)
+            pos = np.flatnonzero(keep)
+            return pos, cost[pos], None
 
-        index = pairs.index[pos]
-        return pd.DataFrame(
-            {
-                "distance": np.concatenate(distances)[order] if distances else [],
-                "path": pd.Series(pd.arrays.ArrowExtensionArray(paths), index=index),
-                "base_distance": values[pos],
-            },
-            index=index,
+        empty = np.zeros(0, np.int64)
+        pos = np.concatenate(positions) if positions else empty
+        lists = self._list_array(
+            np.concatenate(nodes) if nodes else empty,
+            np.concatenate(counts) if counts else empty,
         )
+        order = np.argsort(pos, kind="stable")
+        return pos[order], cost[pos[order]], lists.take(pa.array(order))
 
+    def _shortest(self, pairs, limit, chunk_size, paths: bool, method: str):
+        """DataFrame of costs, and paths if asked, of the pairs kept"""
+        index, maxima, scalar, old = self._pair_arguments(pairs, limit, method)
+        if maxima is None:
+            pos, cost, lists = self._base_shortest(
+                index, None, scalar, chunk_size, paths
+            )
+        else:
+            parts = []
+            sources = index.get_level_values(0).to_numpy()
+            for group, group_max in self._limit_groups(sources, maxima):
+                p, c, li = self._base_shortest(
+                    index[group], maxima[group], group_max, chunk_size, paths
+                )
+                parts.append((group[p], c, li))
+            pos = np.concatenate([p for p, _, _ in parts] or [np.zeros(0, np.int64)])
+            cost = np.concatenate([c for _, c, _ in parts] or [np.zeros(0)])
+            lists = None
+            if paths:
+                lists = pa.concat_arrays(
+                    [li for _, _, li in parts] or [self._list_array([], [])]
+                )
+            # back to the order of the pairs
+            order = np.argsort(pos, kind="stable")
+            pos, cost = pos[order], cost[order]
+            if paths:
+                lists = lists.take(pa.array(order))
+
+        result_index = index[pos]
+        columns = {"cost": cost}
+        if paths:
+            columns["path"] = pd.arrays.ArrowExtensionArray(lists)
+        df = pd.DataFrame(columns, index=result_index)
+        if old is None:
+            return df
+        # deprecated Series of pairs: the columns of pandasgraph 0.15
+        df = df.rename(columns={"cost": "distance"})
+        df["base_distance"] = old[pos]
+        return df
+
+    @keyword_only(2, "limit", "chunk_size")
     def shortest_paths(
         self,
-        pairs: pd.Series,
-        limit: bool | float = False,
+        pairs: pd.MultiIndex,
+        *,
+        limit: float | pd.Series | None = None,
         chunk_size: int | None = None,
     ) -> pd.DataFrame:
-        """Return a DataFrame of distances and paths between pairs of nodes
+        """Costs and paths between pairs of nodes.
 
         Arguments:
-            pairs : Series with a MultiIndex of node ids, sources on the first
-                level and targets on the second, values are distances
-            limit : False for no limit, a number for the same maximum distance
-                for every pair, True to use each pair's value as its maximum
+            pairs : MultiIndex of node ids, sources on the first level and
+                targets on the second
+            limit : None for no limit, a number for the same maximum cost for
+                every pair, or a Series of maxima with the index of pairs
             chunk_size : number of sources computed at once, by default as
                 many as fit in 256 MiB
 
         Returns:
-            DataFrame with the index of the pairs kept, in their order, with
-            columns distance, path as a pyarrow list of node ids from source to
-            target, and base_distance as the pair's value. Pairs without a
-            path, or further apart than their limit, are dropped"""
+            DataFrame with the pairs kept as index, in their order, and columns
+            cost, and path as a pyarrow list of node ids from source to target.
+            Pairs without a path, or further apart than their limit, are
+            dropped"""
+        return self._shortest(pairs, limit, chunk_size, True, "shortest_paths")
 
-        if not (isinstance(limit, bool) and limit):
-            return self._base_shortest_paths(
-                pairs, self._limit(limit, per_value=True), chunk_size=chunk_size
-            )
-
-        res = self._limit_bins(pairs)
-        results = [
-            self._base_shortest_paths(
-                group["_values"],
-                limit=name.right,
-                per_pair=True,
-                chunk_size=chunk_size,
-            )
-            for name, group in res.groupby("_bin", sort=False)
-        ]
-        return pd.concat(results)
-
-    def _base_shortest_distances(
-        self,
-        pairs: pd.Series,
-        limit: float = np.inf,
-        per_pair: bool = False,
-        chunk_size: int | None = None,
-    ) -> pd.DataFrame:
-        # distances: 8 bytes per node of a source's row
-        size = self._chunk_size(chunk_size, 8)
-        distance = np.full(len(pairs), np.inf)
-        for sources, pos, rows, targets in self._pair_chunks(pairs, size):
-            dist = self._dijkstra(sources, limit, predecessors=False)
-            distance[pos] = dist[rows, targets]
-            # free the chunk's matrix before computing the next one
-            del dist
-
-        df = pd.DataFrame(
-            {"distance": distance, "base_distance": pairs.to_numpy()},
-            index=pairs.index,
-        )
-        return self._filter_limit(df, limit, per_pair)
-
+    @keyword_only(2, "limit", "chunk_size")
     def shortest_distances(
         self,
-        pairs: pd.Series,
-        limit: bool | float = False,
+        pairs: pd.MultiIndex,
+        *,
+        limit: float | pd.Series | None = None,
         chunk_size: int | None = None,
     ) -> pd.DataFrame:
-        """Return a DataFrame of distances between pairs of start and end nodes
+        """Costs between pairs of nodes.
 
         Arguments:
-            pairs : Series with a MultiIndex of node ids, sources on the first
-                level and targets on the second, values are distances
-            limit : False for no limit, a number for the same maximum distance
-                for every pair, True to use each pair's value as its maximum
+            pairs : MultiIndex of node ids, sources on the first level and
+                targets on the second
+            limit : None for no limit, a number for the same maximum cost for
+                every pair, or a Series of maxima with the index of pairs
             chunk_size : number of sources computed at once, by default as
                 many as fit in 256 MiB
 
         Returns:
-            DataFrame with the index of the pairs, in their order, with columns
-            distance and base_distance as the pair's value. Without limit,
-            pairs without a path have an inf distance; with a limit, pairs
-            further apart are dropped"""
-
-        if not (isinstance(limit, bool) and limit):
-            return self._base_shortest_distances(
-                pairs, self._limit(limit, per_value=True), chunk_size=chunk_size
-            )
-
-        res = self._limit_bins(pairs)
-        results = [
-            self._base_shortest_distances(
-                group["_values"],
-                limit=name.right,
-                per_pair=True,
-                chunk_size=chunk_size,
-            )
-            for name, group in res.groupby("_bin", sort=False)
-        ]
-        return pd.concat(results)
+            DataFrame with the pairs as index, in their order, and a column
+            cost. Without limit, pairs without a path have an inf cost; with a
+            limit, pairs further apart are dropped"""
+        return self._shortest(pairs, limit, chunk_size, False, "shortest_distances")
 
     def _base_isochrones(
         self,
-        starts: pd.Series,
+        internal: np.ndarray,
         limit: float,
-        per_start: bool,
-        chunk_size: int | None = None,
-    ) -> pd.Series:
-        """Distances from starts to the nodes reached within limit.
+        maxima: np.ndarray | None,
+        chunk_size: int | None,
+    ):
+        """Costs from starts to the nodes reached within limit, and within
+        each start's maximum if given.
 
-        If per_start, each start's value is also its own maximum distance.
-        """
-        start_ids = starts.index.to_numpy()
-        internal = self.to_internal(start_ids)
-        maxima = starts.to_numpy()
+        Returns the position of the start, the internal node and the cost of
+        each reached pair, without multigraph dummy nodes"""
         size = self._chunk_size(chunk_size, 8)
-
-        rows, cols, distances = [], [], []
+        rows, cols, costs = [], [], []
         for start in range(0, len(internal), size):
             dist = self._dijkstra(
                 internal[start : start + size], limit, predecessors=False
             )
-            if per_start:
+            if maxima is not None:
                 dist[dist > maxima[start : start + size].reshape(-1, 1)] = np.inf
             r, c = np.nonzero(np.isfinite(dist))
             rows.append(r + start)
             cols.append(c)
-            distances.append(dist[r, c])
+            costs.append(dist[r, c])
             # free the chunk's matrix before computing the next one
             del dist
 
         empty = np.zeros(0, np.int64)
         rows = np.concatenate(rows) if rows else empty
         cols = np.concatenate(cols) if cols else empty
-        distances = np.concatenate(distances) if distances else np.zeros(0)
-
-        # drop multigraph dummy nodes
+        costs = np.concatenate(costs) if costs else np.zeros(0)
         if self.multigraph:
             real = cols < self._n_real
-            rows, cols, distances = rows[real], cols[real], distances[real]
-        return pd.Series(
-            distances,
-            index=pd.MultiIndex.from_arrays(
-                [start_ids[rows], self.to_external(cols)], names=["source", "target"]
-            ),
-        )
+            rows, cols, costs = rows[real], cols[real], costs[real]
+        return rows, cols, costs
 
+    @keyword_only(2, "limit", "chunk_size")
     def isochrones(
         self,
-        starts: pd.Series,
-        limit: bool | float = False,
+        starts,
+        *,
+        limit: float | pd.Series | None = None,
         chunk_size: int | None = None,
     ) -> pd.Series:
-        """Distances from start nodes to every node they reach.
+        """Costs from start nodes to every node they reach.
 
         Arguments:
-            starts : Series with start node ids as index, values are maximum distances
-            limit : False for no limit, a number for the same maximum distance
-                from every start, True to use each start's value as its maximum
+            starts : start node ids, a list, an array or an Index
+            limit : None for no limit, a number for the same maximum cost
+                from every start, or a Series of maxima indexed by start ids
             chunk_size : number of starts computed at once, by default as
                 many as fit in 256 MiB
 
         Returns:
-            Series of distances with a source / target MultiIndex of node ids,
-            each start included at distance 0
+            Series "cost" with a start / node MultiIndex of node ids, each
+            start included at cost 0, in the order of starts
         """
-        # raise before computing if a start is not in the graph
-        self.to_internal(starts.index.to_numpy())
-
-        if not (isinstance(limit, bool) and limit):
-            return self._base_isochrones(
-                starts,
-                self._limit(limit, per_value=True),
-                per_start=False,
-                chunk_size=chunk_size,
+        old = isinstance(starts, pd.Series)
+        maxima = None
+        if old:
+            deprecated(
+                "isochrones: give starts as node ids, and their maxima as "
+                "limit; the result index becomes start / node, named cost"
             )
+            if limit is True:
+                maxima = starts.to_numpy(dtype=np.float64, na_value=np.nan)
+                limit = None
+            starts = starts.index
+        ids = self._as_array(starts)
+        internal = self.to_internal(ids)
+        if limit is True:
+            raise ValueError("limit=True is replaced by a Series of maxima as limit")
+        if isinstance(limit, pd.Series):
+            maxima = self._per_item(limit, pd.Index(ids))
+            limit = None
+        scalar = self._limit(limit)
 
-        # limit=True: group starts with similar maximum distances, so that
-        # dijkstra stops early for the starts with a small maximum
-        bins = pd.cut(starts, min(25, len(starts)))
-        results = [
-            self._base_isochrones(
-                group, group.max(), per_start=True, chunk_size=chunk_size
+        if maxima is None:
+            rows, cols, costs = self._base_isochrones(
+                internal, scalar, None, chunk_size
             )
-            for _, group in starts.groupby(bins, observed=True, sort=False)
-        ]
-        return pd.concat(results)
+        else:
+            parts = []
+            for group, group_max in self._limit_groups(ids, maxima):
+                r, c, d = self._base_isochrones(
+                    internal[group], group_max, maxima[group], chunk_size
+                )
+                parts.append((group[r], c, d))
+            empty = np.zeros(0, np.int64)
+            rows = np.concatenate([p[0] for p in parts] or [empty])
+            order = np.argsort(rows, kind="stable")
+            rows = rows[order]
+            cols = np.concatenate([p[1] for p in parts] or [empty])[order]
+            costs = np.concatenate([p[2] for p in parts] or [np.zeros(0)])[order]
+
+        names = ["source", "target"] if old else ["start", "node"]
+        index = pd.MultiIndex.from_arrays(
+            [ids[rows], self.to_external(cols)], names=names
+        )
+        return pd.Series(costs, index=index, name=None if old else "cost")
 
     # ----------------------------------------------------------------------------------
     # Reach: best cost of every node from several starts
@@ -860,9 +983,9 @@ class PandasGraph:
         """The graph as a directed matrix: both arcs of an undirected edge, and
         the cheapest of parallel arcs"""
         if self.directed:
-            return self.G
+            return self.matrix
 
-        coo = self.G.tocoo()
+        coo = self.matrix.tocoo()
         rows = np.r_[coo.row, coo.col]
         cols = np.r_[coo.col, coo.row]
         data = np.r_[coo.data, coo.data]
@@ -870,7 +993,7 @@ class PandasGraph:
         order = np.lexsort((data, cols, rows))
         rows, cols, data = rows[order], cols[order], data[order]
         first = np.r_[True, (rows[1:] != rows[:-1]) | (cols[1:] != cols[:-1])]
-        n = self.G.shape[0]
+        n = self.matrix.shape[0]
         return ss.csr_array((data[first], (rows[first], cols[first])), shape=(n, n))
 
     @cached_property
@@ -880,6 +1003,11 @@ class PandasGraph:
         if not self.directed:
             return self._reach_graph
         return self._reach_graph.T.tocsr()
+
+    def _search_graph(self, direction: str) -> ss.csr_array:
+        """The graph searched from the starts: as is for direction "to", with
+        arcs reversed for "from" """
+        return self._reach_graph_reversed if direction == "from" else self._reach_graph
 
     @staticmethod
     def _start_costs(starts: pd.Series):
@@ -918,7 +1046,7 @@ class PandasGraph:
         node"""
         # one integer key per (code, node): a hash groupby is much faster
         # than sorting on three keys
-        n = self.G.shape[0]
+        n = self.matrix.shape[0]
         key = codes.astype(np.int64) * n + nodes
         lowest = pd.Series(costs).groupby(key, sort=True).min()
         key = lowest.index.to_numpy(dtype=np.int64)
@@ -951,14 +1079,17 @@ class PandasGraph:
         None if there are no dummies"""
         if not self.multigraph:
             return None
-        return np.arange(self.G.shape[0]) < self._n_real
+        return np.arange(self.matrix.shape[0]) < self._n_real
 
+    @keyword_only(2, "limit", "chunk_size", "reverse")
     def reach(
         self,
         starts: pd.Series,
-        limit: bool | float = False,
+        *,
+        limit: float | None = None,
+        direction: str = "to",
         chunk_size: int | None = None,
-        reverse: bool = False,
+        reverse: bool | None = None,
     ) -> pd.Series:
         """Lowest cost of every node reached from several starts.
 
@@ -970,19 +1101,22 @@ class PandasGraph:
             starts : Series of start costs (finite, >= 0), indexed by node
                 ids for one search, or by (group, node) ids for one search
                 per group. A start repeated in a search keeps its lowest cost
-            limit : False for no limit, or the maximum cost of a node, start
+            limit : None for no limit, or the maximum cost of a node, start
                 cost included
+            direction : "to" (default) for the cost from the starts to each
+                node, "from" for the cost from each node to the starts, such as
+                the time to the nearest equipment on a directed graph. The same
+                on an undirected graph
+            reverse : deprecated, reverse=True is direction="from"
             chunk_size : number of groups computed at once, by default as
                 many as fit in 256 MiB
-            reverse : if True, the cost of a node is from the node to the
-                starts, such as the time to the nearest equipment on a
-                directed graph. The same as False on an undirected graph
 
         Returns:
             Series "cost" indexed by node ids, or by (group, node) ids, ordered
             by group, in order of first appearance, then by node id. Starts
             are included at their cost if it is within limit.
         """
+        direction = direction_of(direction, reverse)
         limit = self._limit(limit)
         codes, labels, nodes, costs, names = self._start_costs(starts)
         internal = self.to_internal(nodes)
@@ -992,7 +1126,7 @@ class PandasGraph:
 
         # one virtual source per group, with an arc to each of its starts
         codes, internal, costs = self._lowest_per_node(codes, internal, costs)
-        graph = self._reach_graph_reversed if reverse else self._reach_graph
+        graph = self._search_graph(direction)
         n = graph.shape[0]
         n_groups = int(codes[-1]) + 1
         size = self._chunk_size(chunk_size, 8)
@@ -1038,51 +1172,71 @@ class PandasGraph:
             names,
         )
 
+    @keyword_only(3, "chunk_size", "reverse")
     def reach_table(
         self,
         starts: pd.Index | np.ndarray | list,
-        limit: bool | float,
+        limit: float | None,
+        *,
+        direction: str = "to",
         chunk_size: int | None = None,
-        reverse: bool = False,
+        reverse: bool | None = None,
     ) -> "ReachTable":
         """Costs from each start to the nodes it reaches within limit, to be
         combined many times with start costs by ReachTable.combine.
 
         Arguments:
             starts : node ids, duplicates are computed once
-            limit : maximum cost stored, False for no limit
+            limit : maximum cost stored, None for no limit
+            direction : "to" for costs from each start to the nodes, "from"
+                for costs from each node to the starts, as in reach
             chunk_size : number of starts computed at once, by default as
                 many as fit in 256 MiB
-            reverse : if True, costs from each node to the starts, as in reach
+            reverse : deprecated, reverse=True is direction="from"
         """
-        return ReachTable(self, starts, limit, chunk_size, reverse)
+        return ReachTable(
+            self,
+            starts,
+            limit,
+            direction=direction_of(direction, reverse),
+            chunk_size=chunk_size,
+        )
 
+    @keyword_only(
+        2, "k", "limit", "reverse", "engine", "precompute", "memory", "chunk_size"
+    )
     def reach_k(
         self,
         starts: pd.Series,
+        *,
         k: int = 1,
-        limit: bool | float = False,
-        reverse: bool = False,
+        limit: float | None = None,
+        direction: str = "to",
         engine: str = "scipy",
         precompute: bool | float | None = None,
         memory: float | int = 0.1,
         chunk_size: int | None = None,
+        reverse: bool | None = None,
     ) -> pd.DataFrame:
         """The k nearest starts of every node, and their costs, as pandana
         nearest_pois: the 3 nearest pharmacies, the nearest school of each type...
 
         A node's cost to a start is the start's cost plus the distance from
-        the start to the node, or from the node to the start if reverse.
+        the start to the node, or from the node to the start with
+        direction="from".
 
         Arguments:
             starts : Series of start costs (finite, >= 0), indexed by node
                 ids, or by (group, node) ids for the nearest starts of each
                 group. A start repeated in a group keeps its lowest cost
             k : number of nearest starts of each node
-            limit : False for no limit, or the maximum cost, start cost
+            limit : None for no limit, or the maximum cost, start cost
                 included
-            reverse : if True, costs from each node to the starts, such as
-                the time to the nearest equipments on a directed graph
+            direction : "to" (default) for the cost from the starts to each
+                node, "from" for the cost from each node to the starts, such as
+                the time to the nearest equipment on a directed graph. The same
+                on an undirected graph
+            reverse : deprecated, reverse=True is direction="from"
             engine : "scipy" (one Dijkstra per group for k = 1, per start
                 for k > 1) or "pandana" (optional dependency, AGPL-3.0: needs
                 a finite limit and start costs of 0, truncates each arc
@@ -1103,7 +1257,7 @@ class PandasGraph:
             starts,
             k=k,
             limit=limit,
-            reverse=reverse,
+            direction=direction_of(direction, reverse),
             engine=engine,
             precompute=precompute,
             memory=memory,
@@ -1113,10 +1267,14 @@ class PandasGraph:
     # ----------------------------------------------------------------------------------
     # Aggregate: values within a distance of every node
 
+    @keyword_only(
+        3, "agg", "decay", "direction", "engine", "precompute", "memory", "chunk_size"
+    )
     def aggregate(
         self,
         values: pd.Series | pd.DataFrame,
         distance: float | list[float],
+        *,
         agg: str = "sum",
         decay: str = "flat",
         direction: str = "from",
@@ -1186,24 +1344,28 @@ class ReachTable:
         graph : the PandasGraph
         starts : pd.Index of start node ids
         limit : maximum cost stored, inf without limit
-        reverse : if True, costs are from each node to its start
+        direction : "to" for costs from each start to the nodes, "from" for
+            costs from each node to its start
         offsets : int64 array, the nodes reached from starts[i] are
             nodes[offsets[i]:offsets[i + 1]]
         nodes : internal indices of the reached nodes, int32 below 2**31 nodes
         costs : float32 array, cost of each reached node from its start
     """
 
+    @keyword_only(4, "chunk_size", "reverse")
     def __init__(
         self,
         graph: PandasGraph,
         starts: pd.Index | np.ndarray | list,
-        limit: bool | float,
+        limit: float | None,
+        *,
+        direction: str = "to",
         chunk_size: int | None = None,
-        reverse: bool = False,
+        reverse: bool | None = None,
     ):
         self.graph = graph
         self.limit = graph._limit(limit)
-        self.reverse = bool(reverse)
+        self.direction = direction_of(direction, reverse)
         ids = pd.unique(np.asarray(starts))
         if len(ids) == 0:
             # an empty list gives float ids
@@ -1211,12 +1373,12 @@ class ReachTable:
         self.starts = pd.Index(ids, name="start")
         internal = graph.to_internal(ids)
 
-        n = graph.G.shape[0]
+        n = graph.matrix.shape[0]
         node_type = np.int32 if n < 2**31 else np.int64
         size = graph._chunk_size(chunk_size, 8)
         real = graph._real_nodes()
 
-        search = graph._reach_graph_reversed if reverse else graph._reach_graph
+        search = graph._search_graph(self.direction)
         counts, nodes, costs = [], [], []
         for first in range(0, len(internal), size):
             dist = np.atleast_2d(
@@ -1243,6 +1405,12 @@ class ReachTable:
         self.nodes = np.concatenate(nodes) if nodes else np.zeros(0, node_type)
         self.costs = np.concatenate(costs) if costs else np.zeros(0, np.float32)
 
+    @property
+    def reverse(self) -> bool:
+        """Deprecated: direction == "from" """
+        deprecated("ReachTable.reverse is replaced by direction")
+        return self.direction == "from"
+
     def __len__(self) -> int:
         return len(self.starts)
 
@@ -1257,10 +1425,12 @@ class ReachTable:
         """Memory used by the offsets, nodes and costs arrays"""
         return self.offsets.nbytes + self.nodes.nbytes + self.costs.nbytes
 
+    @keyword_only(2, "limit", "cap")
     def combine(
         self,
         starts: pd.Series,
-        limit: bool | float = False,
+        *,
+        limit: float | None = None,
         cap: float | None = None,
     ) -> pd.Series:
         """Lowest cost of every node reached from several starts, as
@@ -1275,7 +1445,7 @@ class ReachTable:
             starts : Series of start costs (finite, >= 0), indexed by start
                 node ids for one search, or by (group, start) ids for one
                 search per group. Every start must be in the table
-            limit : False for no limit, or the maximum cost of a node, start
+            limit : None for no limit, or the maximum cost of a node, start
                 cost included
             cap : maximum table cost from a start, by default the table limit.
                 Above the table limit, raise a ValueError

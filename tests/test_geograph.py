@@ -193,37 +193,43 @@ class TestConstructor:
         return gpd.GeoSeries([Point(i, 0) for i in ids], index=pd.Index(ids), crs=CRS)
 
     def test_extra_points_ignored(self):
-        g = GeoPandasGraph(pd.Series([0]), pd.Series([1]), self._points([0, 1, 5]))
+        g = GeoPandasGraph(
+            pd.Series([0]), pd.Series([1]), node_points=self._points([0, 1, 5])
+        )
         assert sorted(g.node_points.index) == [0, 1]
 
     def test_missing_point(self):
         with pytest.raises(ValueError, match="Nodes without point: \\[1\\]"):
-            GeoPandasGraph(pd.Series([0]), pd.Series([1]), self._points([0]))
+            GeoPandasGraph(
+                pd.Series([0]), pd.Series([1]), node_points=self._points([0])
+            )
 
     def test_duplicated_point(self):
         with pytest.raises(ValueError, match="one point per node"):
-            GeoPandasGraph(pd.Series([0]), pd.Series([1]), self._points([0, 1, 1]))
+            GeoPandasGraph(
+                pd.Series([0]), pd.Series([1]), node_points=self._points([0, 1, 1])
+            )
 
     def test_not_points(self):
         points = gpd.GeoSeries([Point(0, 0), LineString([(0, 0), (1, 1)])], crs=CRS)
         with pytest.raises(TypeError, match="Points"):
-            GeoPandasGraph(pd.Series([0]), pd.Series([1]), points)
+            GeoPandasGraph(pd.Series([0]), pd.Series([1]), node_points=points)
 
     def test_geographic_crs(self):
         points = self._points([0, 1]).set_crs(4326, allow_override=True)
         with pytest.raises(ValueError, match="Geographic CRS"):
-            GeoPandasGraph(pd.Series([0]), pd.Series([1]), points)
+            GeoPandasGraph(pd.Series([0]), pd.Series([1]), node_points=points)
 
     def test_geodataframe_points(self):
         points = gpd.GeoDataFrame(geometry=self._points([0, 1]))
-        g = GeoPandasGraph(pd.Series([0]), pd.Series([1]), points)
+        g = GeoPandasGraph(pd.Series([0]), pd.Series([1]), node_points=points)
         assert g.crs == CRS
 
     def test_multigraph_dummy_nodes(self):
         g = GeoPandasGraph(
             pd.Series([0, 0]),
             pd.Series([1, 1]),
-            self._points([0, 1]),
+            node_points=self._points([0, 1]),
             weights=pd.Series([2.0, 1.0]),
         )
         assert g.multigraph
@@ -297,7 +303,7 @@ class TestSnap:
 
 def _manual_reach(g, points, costs, limit, max_snap, snap_speed):
     """snap, then reach"""
-    snapped = g.snap(points, max_snap)
+    snapped = g.snap(points, max_distance=max_snap)
     ok = snapped["node"].notna().to_numpy()
     start = (
         np.asarray(costs, dtype=float)[ok]
@@ -311,7 +317,9 @@ class TestReachPoints:
     def test_is_snap_then_reach(self, grid):
         points = _points(30)
         costs = np.random.default_rng(2).uniform(0, 300, 30)
-        res = grid.reach_points(points, costs, limit=900, max_snap=60, snap_speed=1.1)
+        res = grid.reach_points(
+            points, costs=costs, limit=900, max_snap=60, snap_speed=1.1
+        )
         ref = _manual_reach(grid, points, costs, 900, 60, 1.1)
         assert isinstance(res, gpd.GeoDataFrame)
         assert res.columns.tolist() == ["node", "cost", "geometry"]
@@ -323,7 +331,7 @@ class TestReachPoints:
         points = gpd.GeoDataFrame(
             {"c": [5.0, 0.0]}, geometry=[Point(0, 30), Point(300, 0)], crs=CRS
         )
-        res = chain.reach_points(points, "c")
+        res = chain.reach_points(points, costs="c")
         assert res.set_index("node")["cost"].to_dict() == {
             0: 5.0,
             1: 15.0,
@@ -370,9 +378,11 @@ class TestPointReachTable:
         rng = np.random.default_rng(5)
         labels = rng.choice(points.index, 40)
         costs = rng.uniform(0, 300, 40)
-        res = table.combine(labels, costs, limit=900)
+        res = table.combine(labels, costs=costs, limit=900)
         sub = gpd.GeoSeries(points.loc[labels].to_numpy(), crs=CRS)
-        ref = grid.reach_points(sub, costs, limit=900, max_snap=60, snap_speed=1.1)
+        ref = grid.reach_points(
+            sub, costs=costs, limit=900, max_snap=60, snap_speed=1.1
+        )
         assert res.index.tolist() == ref["node"].tolist()
         assert np.allclose(res, ref["cost"], rtol=1e-6, atol=0)
 
@@ -380,9 +390,9 @@ class TestPointReachTable:
         """EgressTable: snap plus road cost within cap."""
         points = gpd.GeoSeries([Point(0, 10)], index=["a"], crs=CRS)
         table = chain.points_reach_table(points, 100, snap_speed=1.0)
-        res = table.combine(["a"], [100.0], cap=40)
+        res = table.combine(["a"], costs=[100.0], cap=40)
         assert res.to_dict() == {0: 110.0, 1: 120.0, 2: 140.0}
-        res = table.combine(["a"], [100.0], cap=39)
+        res = table.combine(["a"], costs=[100.0], cap=39)
         assert res.to_dict() == {0: 110.0, 1: 120.0}
 
     def test_groups_and_unknown_labels(self, chain):
@@ -395,7 +405,7 @@ class TestPointReachTable:
         assert table.point_node.tolist()[2] == -1
         res = table.combine(
             ["a", "b", "zz", "far", "a"],
-            [0.0, 5.0, 0.0, 0.0, 1.0],
+            costs=[0.0, 5.0, 0.0, 0.0, 1.0],
             group=pd.Series(["x", "x", "x", "y", "y"], name="origin"),
         )
         assert res.index.names == ["origin", "node"]
@@ -423,9 +433,9 @@ class TestPointReachTable:
         with pytest.raises(ValueError, match="cap"):
             table.combine(["a"], cap=11)
         with pytest.raises(ValueError, match="Costs"):
-            table.combine(["a"], [-1.0])
+            table.combine(["a"], costs=[-1.0])
         with pytest.raises(ValueError, match="one value per row"):
-            table.combine(["a"], [1.0, 2.0])
+            table.combine(["a"], costs=[1.0, 2.0])
 
     def test_attributes(self, grid):
         table = grid.points_reach_table(_points(10), 300, max_snap=60)
@@ -437,7 +447,7 @@ class TestPointReachTable:
         assert "10 points" in repr(table)
 
 
-class TestReachPointsReverse:
+class TestReachPointsFrom:
     """One-way chain 0 -> 1 -> 2 -> 3, times 10, 20, 30"""
 
     @pytest.fixture
@@ -447,7 +457,7 @@ class TestReachPointsReverse:
 
     def test_reach_points(self, one_way):
         stops = gpd.GeoSeries([Point(300, 0)], crs=CRS)
-        res = one_way.reach_points(stops, reverse=True)
+        res = one_way.reach_points(stops, direction="from")
         assert dict(zip(res["node"], res["cost"], strict=True)) == {
             0: 60.0,
             1: 50.0,
@@ -460,9 +470,11 @@ class TestReachPointsReverse:
         stops = gpd.GeoSeries(
             [Point(300, 0), Point(100, 0)], index=["s3", "s1"], crs=CRS
         )
-        table = one_way.points_reach_table(stops, 100, reverse=True)
-        res = table.combine(["s3", "s1"], [0.0, 5.0], limit=100)
-        expected = one_way.reach_points(stops, [0.0, 5.0], limit=100, reverse=True)
+        table = one_way.points_reach_table(stops, 100, direction="from")
+        res = table.combine(["s3", "s1"], costs=[0.0, 5.0], limit=100)
+        expected = one_way.reach_points(
+            stops, costs=[0.0, 5.0], limit=100, direction="from"
+        )
         # 0 reaches s1 (at node 1) in 10 + 5, 2 reaches only s3 in 30
         assert res.to_dict() == {0: 15.0, 1: 5.0, 2: 30.0, 3: 0.0}
         assert res.to_dict() == dict(
@@ -572,7 +584,10 @@ class TestTextIds:
     def test_snap(self, graphs):
         ref, g = graphs
         points = _points(30)
-        res, expected = g.snap(points, 60), ref.snap(points, 60)
+        res, expected = (
+            g.snap(points, max_distance=60),
+            ref.snap(points, max_distance=60),
+        )
         assert res["node"].isna().equals(expected["node"].isna())
         found = expected["node"].notna()
         assert res.loc[found, "node"].tolist() == [
@@ -595,3 +610,61 @@ class TestTextIds:
         table = g.points_reach_table(points, limit=300, max_snap=80, snap_speed=1.0)
         combined = table.combine(points.index).sort_index()
         np.testing.assert_allclose(combined.to_numpy(), res["cost"].to_numpy())
+
+
+# -------------------------------------------------------------------------------------
+# 0.x forms, deprecated in 0.16
+
+
+def _warns(match: str):
+    from pandasgraph import PandasGraphDeprecationWarning
+
+    return pytest.warns(PandasGraphDeprecationWarning, match=match)
+
+
+class TestDeprecated:
+    def test_constructor_positional(self):
+        points = gpd.GeoSeries([Point(0, 0), Point(1, 0)], index=[0, 1], crs=CRS)
+        with _warns("give node_points by keyword"):
+            g = GeoPandasGraph(pd.Series([0]), pd.Series([1]), points)
+        assert g.node_points.index.tolist() == [0, 1]
+
+    def test_from_lines_positional(self):
+        lines = _chain_lines(t=[10.0, 20.0, 30.0])
+        with _warns("give weights by keyword"):
+            g = GeoPandasGraph.from_lines(lines, "from", "to", "t")
+        assert g.weighted
+
+    def test_snap_positional(self, chain):
+        points = gpd.GeoSeries([Point(0, 50)], crs=CRS)
+        with _warns("give max_distance by keyword"):
+            res = chain.snap(points, 40)
+        assert res["node"].isna().all()
+
+    def test_reach_points_positional_costs(self, chain):
+        points = gpd.GeoSeries([Point(0, 0)], crs=CRS)
+        with _warns("give costs by keyword"):
+            res = chain.reach_points(points, [5.0], limit=20)
+        assert res[["node", "cost"]].to_dict("list") == {
+            "node": [0, 1],
+            "cost": [5.0, 15.0],
+        }
+
+    def test_reverse(self):
+        lines = _chain_lines(t=[10.0, 20.0, 30.0])
+        one_way = GeoPandasGraph.from_lines(lines, weights="t", directed=True)
+        stops = gpd.GeoSeries([Point(300, 0)], index=["s"], crs=CRS)
+        expected = one_way.reach_points(stops, direction="from")
+        with _warns("reverse is replaced by direction"):
+            res = one_way.reach_points(stops, reverse=True)
+        pd.testing.assert_frame_equal(res, expected)
+        with _warns("reverse is replaced by direction"):
+            table = one_way.points_reach_table(stops, 100, reverse=True)
+        assert table.direction == "from"
+
+    def test_combine_positional_costs(self, chain):
+        points = gpd.GeoSeries([Point(0, 0)], index=["a"], crs=CRS)
+        table = chain.points_reach_table(points, 100)
+        with _warns("give costs, limit by keyword"):
+            res = table.combine(["a"], [5.0], 20)
+        assert res.to_dict() == {0: 5.0, 1: 15.0}

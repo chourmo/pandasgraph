@@ -125,16 +125,16 @@ def test_nodes_degrees_edges(grid, to_id):
 def test_shortest_paths(grid, to_id):
     ref, g, back = _build(grid), _build(grid, to_id), _Back(to_id)
     pairs = [(0, 48), (3, 45), (10, 10), (20, 6)]
-    ref_pairs = pd.Series(30.0, index=pd.MultiIndex.from_tuples(pairs))
+    ref_pairs = pd.MultiIndex.from_tuples(pairs)
     other = to_id([p for pair in pairs for p in pair]).tolist()
-    g_pairs = pd.Series(
-        30.0, index=pd.MultiIndex.from_arrays([other[::2], other[1::2]])
-    )
+    g_pairs = pd.MultiIndex.from_arrays([other[::2], other[1::2]])
+    limits = [30.0, 30.0, 0.0, 15.0]
 
-    dist = g.shortest_distances(g_pairs)["distance"].to_numpy()
-    np.testing.assert_allclose(dist, ref.shortest_distances(ref_pairs)["distance"])
-    paths = g.shortest_paths(g_pairs, limit=True)
-    ref_paths = ref.shortest_paths(ref_pairs, limit=True)
+    dist = g.shortest_distances(g_pairs)["cost"].to_numpy()
+    np.testing.assert_allclose(dist, ref.shortest_distances(ref_pairs)["cost"])
+    paths = g.shortest_paths(g_pairs, limit=pd.Series(limits, index=g_pairs))
+    ref_paths = ref.shortest_paths(ref_pairs, limit=pd.Series(limits, index=ref_pairs))
+    assert len(paths) == len(ref_paths) > 0
     assert [back(p) for p in paths["path"].tolist()] == ref_paths["path"].tolist()
     assert paths["path"].dtype == pd.ArrowDtype(pa.list_(g._id_type))
 
@@ -142,12 +142,15 @@ def test_shortest_paths(grid, to_id):
 def test_isochrones(grid, to_id):
     ref, g, back = _build(grid), _build(grid, to_id), _Back(to_id)
     starts = [0, 24]
-    res = g.isochrones(pd.Series(15.0, index=to_id(starts)), limit=True)
-    _same(res, ref.isochrones(pd.Series(15.0, index=starts), limit=True), back)
+    limits = [15.0, 8.0]
+    ids = pd.Index(to_id(starts))
+    res = g.isochrones(ids, limit=pd.Series(limits, index=ids))
+    ref_res = ref.isochrones(starts, limit=pd.Series(limits, index=starts))
+    _same(res, ref_res, back)
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-def test_reach(grid, to_id, reverse):
+@pytest.mark.parametrize("direction", ["to", "from"])
+def test_reach(grid, to_id, direction):
     ref, g, back = _build(grid), _build(grid, to_id), _Back(to_id)
     groups, nodes, costs = ["a", "a", "b"], [0, 48, 24], [0.0, 2.0, 1.0]
     ref_starts = pd.Series(
@@ -157,11 +160,11 @@ def test_reach(grid, to_id, reverse):
         costs,
         index=pd.MultiIndex.from_arrays([groups, to_id(nodes)], names=["g", "node"]),
     )
-    res = g.reach(starts, limit=20, reverse=reverse)
-    _same(res, ref.reach(ref_starts, limit=20, reverse=reverse), back)
+    res = g.reach(starts, limit=20, direction=direction)
+    _same(res, ref.reach(ref_starts, limit=20, direction=direction), back)
 
-    table = g.reach_table(to_id(nodes), limit=20, reverse=reverse)
-    ref_table = ref.reach_table(nodes, limit=20, reverse=reverse)
+    table = g.reach_table(to_id(nodes), limit=20, direction=direction)
+    ref_table = ref.reach_table(nodes, limit=20, direction=direction)
     _same(table.combine(starts), ref_table.combine(ref_starts), back)
 
 
@@ -169,8 +172,8 @@ def test_reach(grid, to_id, reverse):
 def test_reach_k(grid, to_id, k):
     ref, g, back = _build(grid), _build(grid, to_id), _Back(to_id)
     nodes = [0, 48, 24, 7]
-    res = g.reach_k(pd.Series(0.0, index=to_id(nodes)), k=k, limit=20, reverse=True)
-    ref_res = ref.reach_k(pd.Series(0.0, index=nodes), k=k, limit=20, reverse=True)
+    res = g.reach_k(pd.Series(0.0, index=to_id(nodes)), k=k, limit=20, direction="from")
+    ref_res = ref.reach_k(pd.Series(0.0, index=nodes), k=k, limit=20, direction="from")
     # ties are ranked by start id, whose order differs: compare the costs
     _same(res["cost"], ref_res["cost"], back)
 
@@ -220,7 +223,7 @@ def test_text_multigraph_edges_and_paths():
         ("a", "b"),
         ("b", "c"),
     ]
-    pairs = pd.Series(0.0, index=pd.MultiIndex.from_tuples([("a", "c")]))
+    pairs = pd.MultiIndex.from_tuples([("a", "c")])
     paths = g.shortest_paths(pairs)
     assert paths["path"].tolist() == [["a", "b", "c"]]
-    assert paths["distance"].tolist() == [2.0]
+    assert paths["cost"].tolist() == [2.0]

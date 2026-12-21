@@ -25,13 +25,13 @@ def _one_way_chain() -> PandasGraph:
     )
 
 
-def _reference(g, starts, k, limit=np.inf, reverse=False) -> pd.DataFrame:
+def _reference(g, starts, k, limit=np.inf, direction="to") -> pd.DataFrame:
     """Brute force: isochrones from every node, then the k lowest start cost
     plus distance of each (group, node), ties by start id"""
     grouped = isinstance(starts.index, pd.MultiIndex)
     nodes = g.nodes.to_numpy()
-    dist = g.isochrones(pd.Series(0.0, index=nodes)).rename("d").reset_index()
-    at_start, node_col = ("target", "source") if reverse else ("source", "target")
+    dist = g.isochrones(nodes).rename("d").reset_index()
+    at_start, node_col = ("node", "start") if direction == "from" else ("start", "node")
     rows = []
     for key, cost in starts.items():
         group, start = key if grouped else (None, key)
@@ -71,7 +71,7 @@ def test_one_way_chain(engine):
     g = _one_way_chain()
     starts = pd.Series(0.0, index=[2, 4])
 
-    nearest = g.reach_k(starts, limit=2, reverse=True, engine=engine)
+    nearest = g.reach_k(starts, limit=2, direction="from", engine=engine)
     assert nearest["start"].to_dict() == {
         (0, 1): 2,
         (1, 1): 2,
@@ -81,7 +81,7 @@ def test_one_way_chain(engine):
     }
     assert nearest["cost"].to_dict()[(0, 1)] == 2.0
 
-    two = g.reach_k(starts, k=2, limit=2, reverse=True, engine=engine)
+    two = g.reach_k(starts, k=2, limit=2, direction="from", engine=engine)
     assert two.loc[(2, 2)].to_dict() == {"start": 4, "cost": 2.0}
     assert len(two) == 6
 
@@ -96,7 +96,7 @@ def test_index_and_columns():
         [0.0, 0.0],
         index=pd.MultiIndex.from_arrays([["a", "b"], [2, 4]], names=["type", "id"]),
     )
-    res = g.reach_k(starts, limit=1, reverse=True)
+    res = g.reach_k(starts, limit=1, direction="from")
     assert res.index.names == ["type", "id", "rank"]
     assert list(res.columns) == ["start", "cost"]
     assert res["start"].dtype == np.int64
@@ -106,7 +106,7 @@ def test_index_and_columns():
 def test_start_costs_limit_and_duplicates():
     g = _one_way_chain()
     starts = pd.Series([3.0, 1.0, 9.0], index=[2, 2, 0])
-    res = g.reach_k(starts, k=2, limit=3, reverse=True)
+    res = g.reach_k(starts, k=2, limit=3, direction="from")
     # start 2 keeps cost 1, start 0 is above limit
     assert res["start"].unique().tolist() == [2]
     assert res["cost"].to_dict() == {(0, 1): 3.0, (1, 1): 2.0, (2, 1): 1.0}
@@ -150,30 +150,30 @@ def test_invalid_engine():
 
 
 @pytest.mark.parametrize("k", [1, 3])
-@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("direction", ["to", "from"])
 @pytest.mark.parametrize("limit", [np.inf, 12.5])
-def test_matches_reference(graph, k, reverse, limit):
+def test_matches_reference(graph, k, direction, limit):
     starts = pd.Series(
         [0.0, 2.0, 1.0, 0.0, 3.0, 0.5],
         index=pd.MultiIndex.from_arrays(
             [["a", "a", "a", "b", "b", "b"], [0, 240, 480, 130, 60, 0]]
         ),
     )
-    res = graph.reach_k(starts, k=k, limit=limit, reverse=reverse)
-    ref = _reference(graph, starts, k, limit, reverse)
+    res = graph.reach_k(starts, k=k, limit=limit, direction=direction)
+    ref = _reference(graph, starts, k, limit, direction)
     _assert_matches(res, ref, grouped=True)
 
 
 def test_without_groups(graph):
     starts = pd.Series([0.0, 1.0, 0.0], index=[0, 240, 480])
-    res = graph.reach_k(starts, k=2, limit=20, reverse=True)
-    _assert_matches(res, _reference(graph, starts, 2, 20, True), grouped=False)
+    res = graph.reach_k(starts, k=2, limit=20, direction="from")
+    _assert_matches(res, _reference(graph, starts, 2, 20, "from"), grouped=False)
 
 
 def test_k1_costs_are_reach(graph):
     starts = pd.Series([0.0, 2.0, 1.0], index=[0, 240, 480])
-    res = graph.reach_k(starts, limit=15, reverse=True)
-    reach = graph.reach(starts, limit=15, reverse=True)
+    res = graph.reach_k(starts, limit=15, direction="from")
+    reach = graph.reach(starts, limit=15, direction="from")
     np.testing.assert_allclose(
         res["cost"].droplevel("rank").sort_index(), reach.sort_index()
     )
@@ -192,8 +192,8 @@ def test_chunk_size(graph):
 
 
 @pytest.mark.parametrize("k", [1, 3])
-@pytest.mark.parametrize("reverse", [False, True])
-def test_pandana_matches_scipy(k, reverse):
+@pytest.mark.parametrize("direction", ["to", "from"])
+def test_pandana_matches_scipy(k, direction):
     pytest.importorskip("pandana")
     # integer weights: pandana does not truncate them, but ties are frequent,
     # so only costs are compared
@@ -204,8 +204,8 @@ def test_pandana_matches_scipy(k, reverse):
     starts = pd.Series(
         0.0, index=pd.MultiIndex.from_arrays([np.repeat(["a", "b"], 6), nodes])
     )
-    expected = g.reach_k(starts, k=k, limit=7, reverse=reverse)
-    res = g.reach_k(starts, k=k, limit=7, reverse=reverse, engine="pandana")
+    expected = g.reach_k(starts, k=k, limit=7, direction=direction)
+    res = g.reach_k(starts, k=k, limit=7, direction=direction, engine="pandana")
     pd.testing.assert_index_equal(res.index, expected.index)
     np.testing.assert_allclose(res["cost"], expected["cost"], rtol=1e-6)
 
