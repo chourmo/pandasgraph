@@ -16,7 +16,9 @@ The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does 
 
 ## Building a graph
 
-Node ids must be non-negative integers. They do not need to be consecutive. Methods given a node id that is not in the graph raise a `ValueError`.
+Node ids must be non-negative integers, of any integer dtype (`int64`, `Int64` without missing values, `int64[pyarrow]`...). They do not need to be consecutive. Methods given a node id that is not in the graph raise a `ValueError`.
+
+The other Series are matched to `sources` by index labels, in any order: they must have the same labels. Arrays and lists are matched by position.
 
 ```python
 import pandas as pd
@@ -34,7 +36,7 @@ edges = pd.DataFrame(
 g = PandasGraph(edges["source"], edges["target"], weights=edges["length"])
 ```
 
-The graph is **directed** when both `forward` and `backward` are given: boolean Series telling whether each edge can be travelled from source to target, and from target to source. `reverse_weights` gives the weight in the backward direction; without it, an edge costs `weights` in both directions. Without `weights`, every edge costs 1. Weights of the arcs that can be travelled must be finite: a `NaN` or `inf` raises a `ValueError`, but a one-way edge may have no reverse weight.
+The graph is **directed** when both `forward` and `backward` are given: boolean Series telling whether each edge can be travelled from source to target, and from target to source. `reverse_weights` gives the weight in the backward direction; without it, an edge costs `weights` in both directions. Without `weights`, every edge costs 1. `forward` and `backward` are booleans, or integers read as booleans; missing values are `False`. Giving only one of them raises a `ValueError`. Weights of the arcs that can be travelled must be finite and non-negative: a `NaN`, an `inf` or a negative weight raises a `ValueError`, but a one-way edge may have any reverse weight.
 
 ```python
 g = PandasGraph(

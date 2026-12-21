@@ -74,33 +74,39 @@ class PandasGraph:
             - targets : pd.Series of integers, as node id values
             - forward, backward : Optional Series of booleans, true if the arc
               can be travelled from source to target, and from target to
-              source. If either is None, the graph is undirected
+              source; missing values are False. Give both for a directed
+              graph, or neither for an undirected one
             - weights : Optional Series of numbers, cost of forward arcs. If
               None, the graph is unweighted and every arc costs 1
             - reverse_weights : Optional Series of numbers, cost of backward
               arcs. If None, backward arcs cost their weights
 
-        Weights of the arcs that can be travelled must be finite: a NaN or
-        inf raises a ValueError.
+        Series are matched by index labels: the other Series must have the
+        index of sources, in any order. Arrays are matched by position.
+
+        Weights of the arcs that can be travelled must be finite and
+        non-negative: a NaN, an inf or a negative weight raises a ValueError.
         """
 
-        # test identical length of 4 Series
-        if len(sources) != len(targets):
-            raise ValueError("Sources and targets must have same length")
-        if weights is not None and len(sources) != len(weights):
-            raise ValueError("Sources and weights must have same length")
-        if forward is not None and len(sources) != len(forward):
-            raise ValueError("Sources and forward Series must have same length")
-        if backward is not None and len(sources) != len(backward):
-            raise ValueError("Sources and backward Series must have same length")
-        if reverse_weights is not None and len(sources) != len(reverse_weights):
-            raise ValueError("Sources and reverse_weights Series must have same length")
+        if not isinstance(sources, pd.Series):
+            sources = pd.Series(self._column("sources", sources, len(sources)))
+        index = sources.index
+        targets = self._aligned("targets", targets, index)
+        forward = self._aligned("forward", forward, index)
+        backward = self._aligned("backward", backward, index)
+        weights = self._aligned("weights", weights, index)
+        reverse_weights = self._aligned("reverse_weights", reverse_weights, index)
+
         if reverse_weights is not None and weights is None:
             raise ValueError("reverse_weights needs weights")
-        # the internal map is indexed by node ids: a negative id would wrap
-        # around to the last nodes
-        if (sources < 0).any() or (targets < 0).any():
-            raise ValueError("Node ids must be non-negative integers")
+        if (forward is None) != (backward is None):
+            raise ValueError(
+                "Give both forward and backward for a directed graph, or neither"
+            )
+        self._check_ids("sources", sources)
+        self._check_ids("targets", targets)
+        forward = self._directions("forward", forward)
+        backward = self._directions("backward", backward)
 
         self.weighted = weights is not None
         self.directed = forward is not None and backward is not None
@@ -116,6 +122,8 @@ class PandasGraph:
         _s, _t, _w = self._expand_bidi(
             sources, targets, forward, backward, reverse_weights, weights
         )
+        if len(_s) == 0:
+            raise ValueError("A graph needs at least one arc that can be travelled")
 
         # convert multigraph to monograph and dummy nodes
         _s, _t, _w, multi = self._expand_multi(_s, _t, _w)
@@ -132,12 +140,77 @@ class PandasGraph:
         data = _w.to_numpy(dtype=np.float64, na_value=np.nan)
         if not np.isfinite(data).all():
             raise ValueError("Weights must be finite numbers, without NaN or inf")
+        # Dijkstra needs non-negative weights: a negative weight gives wrong
+        # costs, and a negative two-way edge makes scipy loop forever
+        if (data < 0).any():
+            raise ValueError("Weights must be non-negative")
 
         rows = self.to_internal(_s)
         cols = self.to_internal(_t)
 
         s = max(rows.max(), cols.max()) + 1
         self.G = ss.csr_array((data, (rows, cols)), shape=(s, s))
+
+    @staticmethod
+    def _column(name: str, values, length: int) -> np.ndarray:
+        """values as a 1D array of length"""
+        arr = np.asarray(values)
+        if arr.ndim != 1:
+            raise ValueError(f"{name} must be one-dimensional")
+        if len(arr) != length:
+            raise ValueError(f"Sources and {name} must have same length")
+        return arr
+
+    @classmethod
+    def _aligned(cls, name: str, values, index: pd.Index) -> pd.Series | None:
+        """values as a Series with index: a Series is matched by labels, in
+        any order, an array by position"""
+        if values is None:
+            return None
+        if not isinstance(values, pd.Series):
+            return pd.Series(cls._column(name, values, len(index)), index=index)
+        if len(values) != len(index):
+            raise ValueError(f"Sources and {name} must have same length")
+        if values.index.equals(index):
+            return values
+        if (
+            index.is_unique
+            and values.index.is_unique
+            and values.index.isin(index).all()
+        ):
+            return values.reindex(index)
+        raise ValueError(
+            f"{name} must have the index of sources, in any order, or be an array"
+        )
+
+    @staticmethod
+    def _directions(name: str, values: pd.Series | None) -> pd.Series | None:
+        """Booleans of forward or backward, missing values being False:
+        integers would be read as index labels by .loc"""
+        if values is None:
+            return None
+        boolean = pd.api.types.is_bool_dtype(values.dtype) or (
+            values.dtype == object
+            and pd.api.types.infer_dtype(values, skipna=True) in ("boolean", "empty")
+        )
+        if not (boolean or pd.api.types.is_numeric_dtype(values.dtype)):
+            raise ValueError(f"{name} must be booleans, not {values.dtype}")
+        return values.fillna(False).astype(bool)
+
+    @staticmethod
+    def _check_ids(name: str, ids: pd.Series) -> None:
+        """Node ids must be non-negative integers, without missing values"""
+        if not pd.api.types.is_integer_dtype(ids.dtype):
+            raise ValueError(
+                f"Node ids must be non-negative integers, {name} has dtype "
+                f"{ids.dtype}: convert them, for example with astype('int64')"
+            )
+        if ids.isna().any():
+            raise ValueError(f"Node ids must not be missing, {name} has NA")
+        # the internal map is indexed by node ids: a negative id would wrap
+        # around to the last nodes
+        if (ids < 0).any():
+            raise ValueError("Node ids must be non-negative integers")
 
     def _expand_bidi(
         self, sources, targets, forward, backward, reverse_weights, weights
@@ -215,14 +288,22 @@ class PandasGraph:
 
     @staticmethod
     def _as_array(ids) -> np.ndarray:
-        if isinstance(ids, np.ndarray):
-            return ids
-        if isinstance(ids, list):
-            return np.array(ids)
-        if isinstance(ids, pd.Series):
-            return ids.to_numpy()
-
-        raise ValueError("ids must be a list, a Series or an array")
+        """ids as a 1D integer array: a list, tuple, Series, Index or array"""
+        if isinstance(ids, (pd.Series, pd.Index)):
+            arr = ids.to_numpy()
+        elif isinstance(ids, (np.ndarray, list, tuple)):
+            arr = np.asarray(ids)
+        else:
+            raise ValueError(
+                "ids must be a list, a tuple, a Series, an Index or an array"
+            )
+        if arr.ndim != 1:
+            raise ValueError("ids must be one-dimensional")
+        if len(arr) == 0:
+            return arr.astype(np.int64)
+        if not np.issubdtype(arr.dtype, np.integer):
+            raise ValueError(f"Node ids must be integers, got dtype {arr.dtype}")
+        return arr
 
     @classmethod
     def _map_ids(cls, ids, mapper):
@@ -498,15 +579,22 @@ class PandasGraph:
         return pa.LargeListArray.from_arrays(offsets, values)
 
     @staticmethod
-    def _limit(limit: bool | float) -> float:
-        """Maximum distance of a limit that is False (no limit) or a number"""
+    def _limit(limit: bool | float, per_value: bool = False) -> float:
+        """Maximum distance of a limit that is False (no limit) or a number.
+
+        per_value: the method also takes True, handled before"""
         if limit is False:
             return np.inf
         if isinstance(limit, (int, float, np.integer, np.floating)) and not isinstance(
             limit, bool
         ):
+            if not limit >= 0:
+                raise ValueError(f"limit must be non-negative, not {limit}")
             return float(limit)
-        raise ValueError("limit must be False, True or a number")
+        choices = "False, True" if per_value else "False"
+        raise ValueError(
+            f"limit must be {choices} or a non-negative number, not {limit!r}"
+        )
 
     @staticmethod
     def _filter_limit(df: pd.DataFrame, limit: float, per_pair: bool) -> pd.DataFrame:
@@ -612,7 +700,7 @@ class PandasGraph:
 
         if not (isinstance(limit, bool) and limit):
             return self._base_shortest_paths(
-                pairs, self._limit(limit), chunk_size=chunk_size
+                pairs, self._limit(limit, per_value=True), chunk_size=chunk_size
             )
 
         res = self._limit_bins(pairs)
@@ -673,7 +761,7 @@ class PandasGraph:
 
         if not (isinstance(limit, bool) and limit):
             return self._base_shortest_distances(
-                pairs, self._limit(limit), chunk_size=chunk_size
+                pairs, self._limit(limit, per_value=True), chunk_size=chunk_size
             )
 
         res = self._limit_bins(pairs)
@@ -758,7 +846,10 @@ class PandasGraph:
 
         if not (isinstance(limit, bool) and limit):
             return self._base_isochrones(
-                starts, self._limit(limit), per_start=False, chunk_size=chunk_size
+                starts,
+                self._limit(limit, per_value=True),
+                per_start=False,
+                chunk_size=chunk_size,
             )
 
         # limit=True: group starts with similar maximum distances, so that
