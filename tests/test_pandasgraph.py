@@ -776,3 +776,166 @@ class TestChunks:
     def test_invalid_chunk_size(self, chain_undirected):
         with pytest.raises(ValueError, match="chunk_size"):
             chain_undirected.shortest_distances(_make_pairs([(0, 3)]), chunk_size=0)
+
+
+# -------------------------------------------------------------------------------------
+# Input validation
+
+
+def _chain(**kwargs) -> PandasGraph:
+    """0 - 1 - 2 - 3"""
+    return PandasGraph(pd.Series([0, 1, 2]), pd.Series([1, 2, 3]), **kwargs)
+
+
+def _arcs(g: PandasGraph) -> list:
+    return sorted(map(tuple, g.edges().to_numpy().tolist()))
+
+
+class TestWeightValidation:
+    def test_negative_weight(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            _chain(weights=pd.Series([1.0, -5.0, 1.0]))
+
+    def test_negative_reverse_weight(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            _chain(
+                forward=pd.Series([True] * 3),
+                backward=pd.Series([True] * 3),
+                weights=pd.Series([1.0] * 3),
+                reverse_weights=pd.Series([1.0, -1.0, 1.0]),
+            )
+
+    def test_negative_weight_of_unused_arc(self):
+        # a one-way edge may have any reverse weight, as with NaN
+        g = _chain(
+            forward=pd.Series([True] * 3),
+            backward=pd.Series([False] * 3),
+            weights=pd.Series([1.0] * 3),
+            reverse_weights=pd.Series([-1.0] * 3),
+        )
+        assert g.reach(pd.Series(0.0, index=[0])).tolist() == [0.0, 1.0, 2.0, 3.0]
+
+    def test_zero_weight(self):
+        g = _chain(weights=pd.Series([0.0, 1.0, 0.0]))
+        assert g.reach(pd.Series(0.0, index=[0])).tolist() == [0.0, 0.0, 1.0, 1.0]
+
+
+class TestDirectionValidation:
+    @pytest.mark.parametrize("given", ["forward", "backward"])
+    def test_one_direction_only(self, given):
+        with pytest.raises(ValueError, match="both forward and backward"):
+            _chain(**{given: pd.Series([True] * 3)})
+
+    def test_integer_directions(self):
+        ints = _chain(forward=pd.Series([1, 0, 1]), backward=pd.Series([0, 0, 1]))
+        bools = _chain(
+            forward=pd.Series([True, False, True]),
+            backward=pd.Series([False, False, True]),
+        )
+        assert _arcs(ints) == _arcs(bools) == [(0, 1), (2, 3), (3, 2)]
+
+    def test_missing_directions_are_false(self):
+        g = _chain(
+            forward=pd.Series([True, pd.NA, True], dtype="boolean"),
+            backward=pd.Series([None, None, True], dtype=object),
+        )
+        assert _arcs(g) == [(0, 1), (2, 3), (3, 2)]
+
+    def test_text_directions(self):
+        with pytest.raises(ValueError, match="forward must be booleans"):
+            _chain(forward=pd.Series(["yes"] * 3), backward=pd.Series([True] * 3))
+
+
+class TestIndexAlignment:
+    def test_index_in_another_order(self):
+        sources = pd.Series([0, 1, 2], index=[10, 11, 12])
+        targets = pd.Series([3, 2, 1], index=[12, 11, 10])
+        weights = pd.Series([5.0, 1.0, 2.0], index=[12, 10, 11])
+        g = PandasGraph(sources, targets, weights=weights)
+        expected = _chain(weights=pd.Series([1.0, 2.0, 5.0]))
+        np.testing.assert_array_equal(g.G.toarray(), expected.G.toarray())
+
+    def test_other_index(self):
+        sources = pd.Series([0, 1, 2], index=[10, 11, 12])
+        with pytest.raises(ValueError, match="weights must have the index of sources"):
+            PandasGraph(
+                sources,
+                pd.Series([1, 2, 3], index=[10, 11, 12]),
+                weights=pd.Series([1.0, 2.0, 3.0]),
+            )
+
+    def test_duplicated_index_must_be_equal(self):
+        sources = pd.Series([0, 1], index=[5, 5])
+        with pytest.raises(ValueError, match="targets must have the index"):
+            PandasGraph(sources, pd.Series([1, 2], index=[6, 6]))
+
+    def test_arrays_by_position(self):
+        sources = pd.Series([0, 1, 2], index=[10, 11, 12])
+        g = PandasGraph(
+            sources,
+            np.array([1, 2, 3]),
+            forward=np.array([True, True, True]),
+            backward=[False, False, True],
+            weights=np.array([1.0, 2.0, 5.0]),
+        )
+        assert _arcs(g) == [(0, 1), (1, 2), (2, 3), (3, 2)]
+
+    def test_array_length(self):
+        with pytest.raises(ValueError, match="same length"):
+            _chain(weights=np.array([1.0, 2.0]))
+
+
+class TestIdValidation:
+    def test_float_ids(self):
+        with pytest.raises(ValueError, match=r"integers, sources has dtype float64"):
+            PandasGraph(pd.Series([0.0, 1.0]), pd.Series([1, 2]))
+
+    def test_text_ids(self):
+        with pytest.raises(ValueError, match="targets has dtype"):
+            PandasGraph(pd.Series([0, 1]), pd.Series(["a", "b"]))
+
+    def test_missing_ids(self):
+        with pytest.raises(ValueError, match="sources has NA"):
+            PandasGraph(pd.Series([0, None], dtype="Int64"), pd.Series([1, 2]))
+
+    @pytest.mark.parametrize("dtype", ["Int64", "int64[pyarrow]", "uint32"])
+    def test_other_integer_dtypes(self, dtype):
+        g = PandasGraph(pd.Series([0, 1], dtype=dtype), pd.Series([1, 2], dtype=dtype))
+        assert g.nodes.tolist() == [0, 1, 2]
+
+    def test_empty_graph(self):
+        with pytest.raises(ValueError, match="at least one arc"):
+            PandasGraph(pd.Series([], dtype="int64"), pd.Series([], dtype="int64"))
+
+    def test_no_arc_to_travel(self):
+        with pytest.raises(ValueError, match="at least one arc"):
+            _chain(forward=pd.Series([False] * 3), backward=pd.Series([False] * 3))
+
+    @pytest.mark.parametrize(
+        "ids", [pd.Index([1, 3]), (1, 3), pd.Series([1, 3], dtype="Int64")]
+    )
+    def test_to_internal_types(self, ids):
+        g = _chain()
+        assert g.to_external(g.to_internal(ids)).tolist() == [1, 3]
+
+    def test_to_internal_empty(self):
+        assert _chain().to_internal([]).dtype == np.int64
+
+    def test_to_internal_floats(self):
+        with pytest.raises(ValueError, match="must be integers"):
+            _chain().to_internal(np.array([1.0]))
+
+
+class TestLimitValidation:
+    def test_reach_true(self):
+        with pytest.raises(ValueError, match="limit must be False or a non-negative"):
+            _chain().reach(pd.Series(0.0, index=[0]), limit=True)
+
+    def test_pairs_message(self):
+        with pytest.raises(ValueError, match="limit must be False, True or"):
+            _chain().shortest_distances(_make_pairs([(0, 3)]), limit="3")
+
+    @pytest.mark.parametrize("limit", [-1, np.nan])
+    def test_negative_or_nan(self, limit):
+        with pytest.raises(ValueError, match="non-negative"):
+            _chain().reach(pd.Series(0.0, index=[0]), limit=limit)
