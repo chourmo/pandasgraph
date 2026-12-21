@@ -12,7 +12,10 @@ S, T = "source", "target"
 
 def chain_edges(nodes, flips):
     """Edges along nodes, each one from target to source if flipped."""
-    return [(b, a) if f else (a, b) for (a, b), f in zip(itertools.pairwise(nodes), flips)]
+    return [
+        (b, a) if f else (a, b)
+        for (a, b), f in zip(itertools.pairwise(nodes), flips, strict=True)
+    ]
 
 
 def merge(df: pd.DataFrame) -> pd.DataFrame:
@@ -28,7 +31,9 @@ def assert_chains_follow(merged: pd.DataFrame) -> None:
     """In each chain, in pos order, each edge's target is the next edge's source."""
     for _, chain in merged.groupby("id"):
         s, t = chain[S].to_list(), chain[T].to_list()
-        assert all(t[k] == s[k + 1] for k in range(len(chain) - 1)), list(zip(s, t))
+        assert all(t[k] == s[k + 1] for k in range(len(chain) - 1)), list(
+            zip(s, t, strict=True)
+        )
 
 
 BRANCHES = {
@@ -52,7 +57,8 @@ def test_chain_any_direction(flips, branches):
 
 def test_long_chain_first_edge():
     df = pd.DataFrame(
-        chain_edges([1, 2, 3, 4, 5, 6], [False] * 5) + [(1, 10), (1, 11), (6, 60), (6, 61)],
+        chain_edges([1, 2, 3, 4, 5, 6], [False] * 5)
+        + [(1, 10), (1, 11), (6, 60), (6, 61)],
         columns=[S, T],
     )
     ids = MergeIds(df, S, T).ids()
@@ -109,3 +115,15 @@ def test_filter_components_min_size():
     # sizes are in nodes: 3 for the small component, 6 for the main one
     assert len(filter_components(df, S, T, comp_size=3)) == 7
     assert len(filter_components(df, S, T, comp_size=4)) == 5
+
+
+def test_undirected_degrees_columns():
+    """MergeIds.undirected_degrees names columns with _degree, aligned on data."""
+    df = pd.DataFrame({S: [0, 1, 1], T: [1, 2, 3]}, index=[10, 20, 30])
+    deg = MergeIds(df, S, T).undirected_degrees()
+    assert list(deg.columns) == ["source_degree", "target_degree"]
+    assert deg.to_dict("list") == {
+        "source_degree": [1, 3, 3],
+        "target_degree": [3, 1, 1],
+    }
+    assert list(deg.index) == [10, 20, 30]

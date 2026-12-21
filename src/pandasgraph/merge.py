@@ -1,7 +1,8 @@
 import numpy as np
 import pandas as pd
 
-from pandasgraph.pandasgraph import PandasGraph  # type: ignore
+from pandasgraph.indicators import undirected_degrees
+from pandasgraph.pandasgraph import PandasGraph
 
 
 class MergeIds:
@@ -14,7 +15,8 @@ class MergeIds:
 
     def ids(self, dropna: bool = False, max_length: int = 100):
         """
-        Find ids shared by continuous edges, add a position (order), and if edges shall be flipped to be merged
+        Find ids shared by continuous edges, add a position (order), and if
+        edges shall be flipped to be merged
 
         Args:
             dropna : if False, reindex like self.data, otherwise drop NA values
@@ -24,7 +26,7 @@ class MergeIds:
             a Dataframe for each edges with a linearid, position, to_reverse columns"""
 
         if max_length <= 1:
-            raise ValueError("Minimum of 1 iteration")
+            raise ValueError("max_length must be greater than 1")
 
         # column name aliases
         _s = self.source
@@ -120,31 +122,17 @@ class MergeIds:
         return self.data[self.source], self.data[self.target]
 
     def graph(self) -> PandasGraph:
-        """Create a graph, optionnaly on a a subset of data"""
+        """Create an undirected graph from the source and target columns"""
 
         _s, _t = self.source_target()
         return PandasGraph(_s, _t)
 
-    def undirected_degrees(self, directed=False, suffix="_degrees"):
-        """Return a Dataframe with same index as self, and 2 columns with degrees for source and targets nodes"""
-        g = self.graph()
-        deg = g.degree()
-
-        df = pd.merge(
-            self.data[[self.source, self.target]],
-            deg.to_frame(self.source + "_degree"),
-            left_on=self.source,
-            right_index=True,
+    def undirected_degrees(self, suffix: str = "_degree") -> pd.DataFrame:
+        """Return a DataFrame with the same index as self.data, and 2 columns
+        with the degrees of the source and target nodes"""
+        return undirected_degrees(
+            self.data, self.source, self.target, graph=self.graph(), suffix=suffix
         )
-
-        df = pd.merge(
-            df,
-            deg.to_frame(self.target + "_degree"),
-            left_on=self.target,
-            right_index=True,
-        )
-
-        return df[[self.source + "_degree", self.target + "_degree"]]
 
     def _index_lids(self, edges, degree, arcid, innerid):
 

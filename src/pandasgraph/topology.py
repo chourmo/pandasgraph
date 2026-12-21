@@ -32,7 +32,8 @@ def first_last_points(lines: gpd.GeoSeries, position: bool = False) -> pd.DataFr
 
 
 def szudzik_pairing(x: pd.Series, y: pd.Series, scale: int = 10) -> np.ndarray:
-    """Return a unique id by combining x and y, if float, multiply by scale and round to int"""
+    """Return a unique id by combining x and y, if float, multiply by scale
+    and round to int"""
 
     def _to_int(value, scale):
         _val = value * scale
@@ -52,7 +53,8 @@ def topology(
     gdf: gpd.GeoSeries, tolerance: int | float = 1
 ) -> tuple[pd.Series, pd.Series]:
     """
-    Return two Series for sources and targets to a GeoSeries of LineStrings based on their first and last points.
+    Return two Series of source and target node ids for a GeoSeries of
+    LineStrings, from their first and last points.
 
     Points within tolerance of each other share the same node, and so do
     points joined by a chain of such points.

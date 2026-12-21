@@ -1,12 +1,18 @@
 import pandas as pd
 
-from .pandasgraph import PandasGraph
+from pandasgraph.pandasgraph import PandasGraph
 
 
 def components(
-    df, source: str, target: str | None, graph: PandasGraph | None = None
+    df: pd.DataFrame,
+    source: str,
+    target: str | None,
+    graph: PandasGraph | None = None,
 ) -> pd.Series:
-    """Return a Series with component ids for each node in the graph. Target column is optional if graph is provided. If graph is None, create it based on source and target columns."""
+    """Return a Series aligned on df with the component id of each edge.
+
+    Target column is optional if graph is provided. If graph is None, create
+    it based on source and target columns."""
 
     if graph is None:
         if target is None:
@@ -31,7 +37,7 @@ def filter_components(
     target: str,
     graph: PandasGraph | None = None,
     comp_size: int = 0,
-) -> None:
+) -> pd.DataFrame:
     """Keep the edges of the components with at least comp_size nodes.
 
     With comp_size=0 (default), keep the largest component only. If graph is
@@ -60,9 +66,16 @@ def filter_components(
 
 
 def undirected_degrees(
-    df, source: str, target: str, graph: PandasGraph | None = None, suffix="_degrees"
-):
-    """Return a Dataframe with same index as self, and 2 columns with degrees for source and targets nodes"""
+    df: pd.DataFrame,
+    source: str,
+    target: str,
+    graph: PandasGraph | None = None,
+    suffix: str = "_degrees",
+) -> pd.DataFrame:
+    """Return a DataFrame with the same index as df, and 2 columns with the
+    degrees of the source and target nodes, named by adding suffix to the
+    source and target column names. If graph is None, create it based on
+    source and target columns."""
 
     if graph is None:
         graph = PandasGraph(df[source], df[target])
@@ -86,8 +99,8 @@ def undirected_degrees(
     return res[[source + suffix, target + suffix]]
 
 
-def is_deadend(sources, targets, graph):
-    """Return a boolean mask if edge is a deadend (on undirected graph)"""
+def is_deadend(sources: pd.Series, targets: pd.Series, graph: PandasGraph) -> pd.Series:
+    """Return a boolean mask of the edges touching a node of degree 1"""
     deadend = graph.degree()
     deadend = deadend.loc[deadend == 1]
 

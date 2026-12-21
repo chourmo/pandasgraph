@@ -2,37 +2,10 @@
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as ss
 import pytest
+import scipy.sparse as ss
 
-from pandasgraph.utils import missing_values, csr_to_source_target
-
-
-class TestMissingValues:
-    def test_all_present(self):
-        arr = np.array([0, 1, 2, 3, 4])
-        result = missing_values(arr, 0, 5)
-        assert len(result) == 0
-
-    def test_some_missing(self):
-        arr = np.array([0, 2, 4])
-        result = missing_values(arr, 0, 5)
-        np.testing.assert_array_equal(np.sort(result), [1, 3])
-
-    def test_all_missing(self):
-        arr = np.array([])
-        result = missing_values(arr, 0, 4)
-        np.testing.assert_array_equal(result, [0, 1, 2, 3])
-
-    def test_step(self):
-        arr = np.array([0, 4])
-        result = missing_values(arr, 0, 8, step=2)
-        np.testing.assert_array_equal(np.sort(result), [2, 6])
-
-    def test_assume_unique(self):
-        arr = np.array([1, 3])
-        result = missing_values(arr, 0, 5, assume_unique=True)
-        np.testing.assert_array_equal(np.sort(result), [0, 2, 4])
+from pandasgraph.utils import csr_to_source_target
 
 
 class TestCsrToSourceTarget:

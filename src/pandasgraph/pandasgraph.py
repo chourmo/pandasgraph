@@ -3,7 +3,7 @@ import pandas as pd
 import scipy.sparse as ss
 import scipy.sparse.csgraph as sc
 
-from pandasgraph.utils import csr_to_source_target, missing_values
+from pandasgraph.utils import csr_to_source_target
 
 
 def _optional_column(
@@ -23,12 +23,14 @@ def graph_with_mask(
     df: pd.DataFrame,
     source: str,
     target: str,
-    forward: pd.Series | None = None,
-    backward: pd.Series | None = None,
-    weights: pd.Series | None = None,
-    reverse_weights: pd.Series | None = None,
-    mask: None | pd.Series = None,
+    forward: str | None = None,
+    backward: str | None = None,
+    weights: str | None = None,
+    reverse_weights: str | None = None,
+    mask: pd.Series | None = None,
 ) -> "PandasGraph":
+    """Create a PandasGraph from the columns of df, named by the other
+    arguments, keeping only the rows selected by the boolean mask"""
 
     return PandasGraph(
         _optional_column(df, source, mask),
@@ -41,11 +43,12 @@ def graph_with_mask(
 
 
 class PandasGraph:
-    """A scipy class from a pandas dataframe
+    """A scipy sparse graph built from pandas Series of edges, with results
+    indexed by node ids
 
     Attributes :
-        G : scipy graph
-        nodes : pd.Series of nodes
+        G : scipy sparse array of the graph, indexed by internal node indices
+        nodes : pd.Series of node ids
         directed : if graph is directed
         weighted : if graph has weights
         multigraph : if duplicated source-target arcs exist
@@ -60,13 +63,17 @@ class PandasGraph:
         weights: pd.Series | None = None,
         reverse_weights: pd.Series | None = None,
     ):
-        """Create a PandasGraph instance, all parameters Series must have the same length
+        """Create a PandasGraph instance, all Series must have the same length
         Arguments :
             - sources : pd.Series of integers, as node id values
             - targets : pd.Series of integers, as node id values
-            - forward, backward : Optional Series of boolean values to indicate if the arc is forward or backward, if either is None, the graph is undirected
-            - weights : Optional Series of numerical values for forward arcs, if None, the graph is unweighted and every arc costs 1
-            - reverse_weights : Optional Series of numerical values for backward arcs, if None, backward arcs cost their weights
+            - forward, backward : Optional Series of booleans, true if the arc
+              can be travelled from source to target, and from target to
+              source. If either is None, the graph is undirected
+            - weights : Optional Series of numbers, cost of forward arcs. If
+              None, the graph is unweighted and every arc costs 1
+            - reverse_weights : Optional Series of numbers, cost of backward
+              arcs. If None, backward arcs cost their weights
         """
 
         # test identical length of 4 Series
@@ -109,8 +116,8 @@ class PandasGraph:
 
         # create mappings from and to internal arrays
 
-        self._external_map = self._external_map(_s, _t)
-        self._internal_map = self._internal_map(self._external_map)
+        self._external_map = self._make_external_map(_s, _t)
+        self._internal_map = self._make_internal_map(self._external_map)
 
         rows = self.to_internal(_s)
         cols = self.to_internal(_t)
@@ -122,17 +129,14 @@ class PandasGraph:
     def _expand_bidi(
         self, sources, targets, forward, backward, reverse_weights, weights
     ):
-        """Expand to bidirectional series, return sources, targets and optionaly weights. pd.Series as input and output"""
+        """Expand a directed graph to one arc per direction, return sources,
+        targets and weights Series"""
 
         if not self.directed:
             return sources, targets, weights
 
         _source = self._expand(sources, targets, forward, backward)
         _target = self._expand(targets, sources, forward, backward)
-
-        if weights is None:
-            return _source, _target, weights
-
         _weight = self._expand(weights, reverse_weights, forward, backward)
         return _source, _target, _weight
 
@@ -152,7 +156,8 @@ class PandasGraph:
 
         Returns:
             - new sources, targets and weights Series
-            - dummy Series mapping dummy nodes values as index to original source values. None if no duplicates
+            - dummy Series mapping dummy node ids as index to their source
+              node ids, None if no duplicates
         """
 
         max_id = max(sources.max(), targets.max()) + 1
@@ -181,15 +186,16 @@ class PandasGraph:
         return results["_s"], results["_t"], results["_w"], dummies
 
     @staticmethod
-    def _external_map(source: pd.Series, target: pd.Series) -> np.ndarray:
+    def _make_external_map(source: pd.Series, target: pd.Series) -> np.ndarray:
         """Return a numpy array mapping from external node ids to internal ids"""
         _nodes = pd.concat([source, target], axis=0, ignore_index=True)
         _nodes = _nodes.drop_duplicates(ignore_index=True)
         return _nodes.to_numpy()
 
     @staticmethod
-    def _internal_map(external_map):
-        """Return internal mapping cache : array of internal_ids ordered by external ids, missing value are -1"""
+    def _make_internal_map(external_map: np.ndarray) -> np.ndarray:
+        """Return an array of internal indices indexed by node ids, -1 for ids
+        that are not nodes"""
         arr = np.full(np.max(external_map) + 1, -1)
         arr[external_map] = np.arange(len(external_map))
         return arr
@@ -231,7 +237,7 @@ class PandasGraph:
     def to_external(
         self, ids: pd.Series | np.ndarray | list | None, guard=None
     ) -> np.ndarray:
-        """Convert internal indices to external node ids, keeping guard value unchanged."""
+        """Convert internal indices to node ids, keeping guard values unchanged"""
 
         if ids is None:
             return ids
@@ -247,32 +253,10 @@ class PandasGraph:
         res[mask] = guard
         return res
 
-    def _node_series(
-        self,
-        values,
-        indices=None,
-        fill_value=None,
-        unique_indices=False,
-    ):
-        """Return a Series with nodes as index and values, if fill_value is not None, add missing nodes"""
-        if fill_value is None and indices is None:
-            df = pd.Series(data=values, index=self._external_map)
-        elif fill_value is None:
-            df = pd.Series(data=values, index=self.to_external(indices))
-        else:
-            missing = missing_values(
-                indices,
-                0,
-                len(self._external_map),
-                assume_unique=unique_indices,
-            )
-            _idx = np.concatenate([indices, missing])
-
-            if fill_value == 0:
-                _vals = np.concatenate([values, np.zeros(len(missing))])
-            else:
-                _vals = np.concatenate([values, np.repeat(fill_value, len(missing))])
-            df = pd.Series(data=_vals, index=self.to_external(_idx))
+    def _node_series(self, values: np.ndarray) -> pd.Series:
+        """Return a Series of values given for all internal nodes, with node
+        ids as index"""
+        df = pd.Series(data=values, index=self._external_map)
 
         # drop multinodes
         if not self.multigraph:
@@ -280,7 +264,7 @@ class PandasGraph:
 
         return df.loc[df.index < self._multinodes.index.min()]
 
-    # -------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # Graph properties
 
     @property
@@ -295,7 +279,8 @@ class PandasGraph:
         return df.loc[df < self._multinodes.index.min()]
 
     def edges(self, source_name="source", target_name="target"):
-        """Return a pd.DataFrame of source/target directed pairs, different from input dataframe if directed or multigraph"""
+        """Return a DataFrame of source / target pairs, one per arc: both
+        directions of a two-way edge in a directed graph"""
         _source, _target = csr_to_source_target(self.G)
 
         df = pd.DataFrame(
@@ -336,37 +321,26 @@ class PandasGraph:
         return inn, out
 
     def in_out_degree(self) -> tuple[pd.Series, pd.Series]:
-        """return a tuple of in and out degrees of graph, None if graph is not directed"""
+        """Return a tuple of in and out degrees, Series with node id as index.
+
+        In an undirected graph, each edge is counted once, from its source to
+        its target."""
         inn, out = self._csr_degrees()
         return self._node_series(inn), self._node_series(out)
 
-    def _in_degree(
-        self, target: np.ndarray | None = None
-    ) -> tuple[np.ndarray, np.ndarray]:
-        if target is None:
-            inn, _ = self._csr_degrees()
-            return np.arange(len(inn)), inn
-        return np.unique(target, return_counts=True, sorted=False)
-
     def in_degree(self) -> pd.Series:
-        """return the in degree of graph for all nodes, None if graph is not directed"""
+        """Return a Series with node id as index, number of arcs ending at
+        each node"""
         inn, _ = self._csr_degrees()
         return self._node_series(inn)
 
-    def _out_degree(
-        self, source: np.ndarray | None = None
-    ) -> tuple[np.ndarray, np.ndarray]:
-        if source is None:
-            _, out = self._csr_degrees()
-            return np.arange(len(out)), out
-        return np.unique(source, return_counts=True, sorted=False)
-
     def out_degree(self) -> pd.Series:
-        """return the degree on target for all nodes, None if graph is not directed"""
+        """Return a Series with node id as index, number of arcs starting at
+        each node"""
         _, out = self._csr_degrees()
         return self._node_series(out)
 
-    def deadends(self):
+    def deadends(self) -> np.ndarray:
         """Return array of deadend nodes :
         - if non directed, degree = 1
         - else: total degree (in + out) equals 1 (pure source or pure sink)"""
@@ -379,12 +353,12 @@ class PandasGraph:
         total = in_deg + out_deg
         return total.loc[total == 1].index.values
 
-    # -------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # Algorithms
     # Connected components
 
-    def components(self) -> pd.DataFrame:
-        """Return connected components ids mapped to nodes"""
+    def components(self) -> pd.Series:
+        """Return a Series of weakly connected component ids, node id as index"""
         _, comp = sc.connected_components(
             self.G, self.directed, connection="weak", return_labels=True
         )
@@ -403,51 +377,40 @@ class PandasGraph:
 
         return _comp.groupby("comp_id").agg(list)
 
-    # -------------------------------------------------------------------------------------
-    # Compact
-    # Merge non branching segments
-
-    def compact(self):
-        """Return ids of non-branching arcs and merge order"""
-        if self.directed:
-            return self._compact_directed()
-        else:
-            raise NotImplementedError()
-
-    def _compact_directed(self):
-        # find non branching arcs : out_degree of target is 1 or 2 (possibly)
-        _, out_deg = self._csr_degrees()
-        _, targets = csr_to_source_target(self.G)
-        return targets[out_deg[targets] < 3]
-
-    # -------------------------------------------------------------------------------------
+    # ----------------------------------------------------------------------------------
     # Dijkstra
 
-    def _st_from_pairs(self, pairs: pd.DataFrame):
-        """Map pairs to inner values
+    def _st_from_pairs(self, pairs: pd.Series):
+        """Map pairs to internal indices, the first index level is the
+        source, the second the target
 
         Returns a tuple of:
-            a numpy array of inner values
-            a numpy array of target values
-            a MultiIndex of source / targets padded to square source and targets
-            a boolean mask of padded rows
+            a numpy array of internal source indices, one per source
+            a 2D numpy array of internal target indices, one row per source,
+                padded to the largest number of targets
+            a MultiIndex of the padded source / target pairs
+            a boolean mask of the rows that are not padding
 
         """
-        grped = pairs.reset_index().groupby("source", sort=False)["target"]
-        source_size = grped.size().to_numpy()
+        grped = pd.Series(
+            pairs.index.get_level_values(1).to_numpy(),
+            index=pairs.index.get_level_values(0).to_numpy(),
+        ).groupby(level=0, sort=False)
+        groups = [(key, group.to_numpy()) for key, group in grped]
+        keys = np.array([key for key, _ in groups], dtype=np.int64)
+        source_size = np.array([len(group) for _, group in groups])
         max_cols = int(source_size.max())
-        n_sources = len(grped)
+        n_sources = len(groups)
 
-        keys = np.fromiter(grped.indices.keys(), dtype=np.int64, count=n_sources)
         source = self.to_internal(keys)
 
         # create a mask of rows to keep before padding
         tiled = np.tile(np.arange(max_cols), (n_sources, 1))
         mask = (tiled < source_size.reshape((-1, 1))).flatten()
 
-        # Preallocate padded array filled with source key (self-loop → distance 0 → filtered out)
+        # padded with the source itself, padding rows are dropped by mask
         arr = np.repeat(keys[:, np.newaxis], max_cols, axis=1)
-        flat_targets = np.concatenate([g.to_numpy() for _, g in grped])
+        flat_targets = np.concatenate([group for _, group in groups])
         rows = np.repeat(np.arange(n_sources), source_size)
         cols = np.concatenate([np.arange(s) for s in source_size])
         arr[rows, cols] = flat_targets
@@ -464,7 +427,8 @@ class PandasGraph:
         return pd.Series(np.take_along_axis(dist, targets, axis=1).flatten())
 
     def _paths(self, targets: np.ndarray, predecessors: np.ndarray) -> pd.Series:
-        """Create Paths from source (as index) to path, last point being destination, source/target as index"""
+        """Return a Series of paths, arrays of node ids from source to
+        target, one per padded pair"""
 
         # res is a list of one dimensional arrays, one for each source/target pair
         res = [targets.flatten().reshape(-1, 1)]
@@ -525,7 +489,8 @@ class PandasGraph:
         with similar maximum distances, so that dijkstra stops early for the
         sources with a small maximum"""
         res = pairs.to_frame("_values")
-        bins = pd.cut(pairs.groupby("source", sort=False).max(), 25)
+        maxima = pairs.groupby(level=0, sort=False).max()
+        bins = pd.cut(maxima, min(25, len(maxima)))
         res["_bin"] = bins.reindex(index=res.index, level=0)
         return res
 
@@ -570,10 +535,11 @@ class PandasGraph:
         pairs: pd.Series,
         limit: bool | float = False,
     ) -> pd.DataFrame:
-        """Return a DataFrame of distances and paths between pairs of start and end nodes
+        """Return a DataFrame of distances and paths between pairs of nodes
 
         Arguments:
-            pairs : Series with MultiIndex sources and target node pairs, value is a distance
+            pairs : Series with a source / target MultiIndex of node ids,
+                values are distances
             limit : False for no limit, a number for the same maximum distance
                 for every pair, True to use each pair's value as its maximum
 
@@ -587,9 +553,7 @@ class PandasGraph:
 
         res = self._limit_bins(pairs)
         results = [
-            self._base_shortest_paths(
-                group["_values"], limit=name.right, per_pair=True
-            )
+            self._base_shortest_paths(group["_values"], limit=name.right, per_pair=True)
             for name, group in res.groupby("_bin", sort=False)
         ]
         return pd.concat(results)
@@ -634,7 +598,8 @@ class PandasGraph:
         """Return a DataFrame of distances between pairs of start and end nodes
 
         Arguments:
-            pairs : Series with MultiIndex sources and target node pairs, value is a distance
+            pairs : Series with a source / target MultiIndex of node ids,
+                values are distances
             limit : False for no limit, a number for the same maximum distance
                 for every pair, True to use each pair's value as its maximum
 
@@ -706,9 +671,7 @@ class PandasGraph:
         self.to_internal(starts.index.to_numpy())
 
         if not (isinstance(limit, bool) and limit):
-            return self._base_isochrones(
-                starts, self._limit(limit), per_start=False
-            )
+            return self._base_isochrones(starts, self._limit(limit), per_start=False)
 
         # limit=True: group starts with similar maximum distances, so that
         # dijkstra stops early for the starts with a small maximum
