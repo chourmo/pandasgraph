@@ -4,6 +4,8 @@ Build a SciPy sparse graph from a pandas edge list, and run graph algorithms on 
 
 Edges are given as pandas Series of source and target node ids, with optional weights and directions. `PandasGraph` turns them into a `scipy.sparse` matrix and maps node ids back in every result: degrees, connected components, shortest distances and shortest paths. Duplicated source-target pairs (multigraphs) are supported.
 
+Documentation: <https://chourmo.github.io/pandasgraph/>
+
 ## Installation
 
 The package is published on the `urbandev` channel of prefix.dev:

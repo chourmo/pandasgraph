@@ -15,6 +15,11 @@ description = "A class and helper functions to create and use a scipy graph from
 license = "MIT"
 readme = "README.md"
 
+[project.urls]
+Documentation = "https://chourmo.github.io/pandasgraph/"
+Repository = "https://github.com/chourmo/pandasgraph"
+Changelog = "https://github.com/chourmo/pandasgraph/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
 # GeoPandasGraph; same bounds as [tool.pixi.package.run-constraints], checked
 # by the CI
