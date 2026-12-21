@@ -32,7 +32,7 @@ edges = pd.DataFrame(
 g = PandasGraph(edges["source"], edges["target"], weights=edges["length"])
 ```
 
-The graph is **directed** when both `forward` and `backward` are given: boolean Series telling whether each edge can be travelled from source to target, and from target to source. `reverse_weights` gives the weight in the backward direction; without it, an edge costs `weights` in both directions. Without `weights`, every edge costs 1.
+The graph is **directed** when both `forward` and `backward` are given: boolean Series telling whether each edge can be travelled from source to target, and from target to source. `reverse_weights` gives the weight in the backward direction; without it, an edge costs `weights` in both directions. Without `weights`, every edge costs 1. Weights of the arcs that can be travelled must be finite: a `NaN` or `inf` raises a `ValueError`, but a one-way edge may have no reverse weight.
 
 ```python
 g = PandasGraph(
@@ -107,6 +107,38 @@ g.isochrones(starts, limit=True)
 # 60      50        1.0
 #         60        0.0
 ```
+
+## Reach from several starts
+
+`reach` gives the lowest cost of every node reached from several starts at once: for each node, the lowest start cost plus distance from a start. Starts are a Series of start costs (finite, non-negative), indexed by node ids for one search, or by `(group, node)` ids for one search per group. `limit` is the maximum cost of a node, start cost included. A start repeated in a search keeps its lowest cost.
+
+```python
+starts = pd.Series([0.0, 2.0], index=pd.Index([10, 60], name="node"))
+
+g.reach(starts, limit=4)
+# node
+# 10    0.0
+# 20    1.0
+# 30    3.0
+# 40    4.0
+# 50    3.0
+# 60    2.0
+# Name: cost, dtype: float64
+```
+
+Each search is a single Dijkstra from a virtual source linked to its starts. Results are ordered by group, in order of first appearance, then by node id. `chunk_size` sets the number of groups computed at once.
+
+When the same starts are used many times with different costs, `reach_table` computes the distances from each start once, up to a limit, and `combine` adds the start costs without a new search:
+
+```python
+table = g.reach_table([10, 60], limit=10)
+table.combine(starts, limit=4)            # same result as g.reach(starts, limit=4)
+table.combine(starts, limit=4, cap=1.5)   # at most 1.5 from each start
+table.to_series()                         # (start, node) -> cost
+table.nbytes                              # memory of the table
+```
+
+`combine` gives the result of `reach` when `limit` is at most the table limit, up to the rounding of costs stored as float32. `cap` bounds the cost from each start; above the table limit it raises a `ValueError`, and so does a start that is not in the table.
 
 ## Building a topology from lines
 

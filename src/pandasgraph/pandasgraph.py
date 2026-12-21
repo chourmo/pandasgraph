@@ -1,3 +1,5 @@
+from functools import cached_property
+
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -75,6 +77,9 @@ class PandasGraph:
               None, the graph is unweighted and every arc costs 1
             - reverse_weights : Optional Series of numbers, cost of backward
               arcs. If None, backward arcs cost their weights
+
+        Weights of the arcs that can be travelled must be finite: a NaN or
+        inf raises a ValueError.
         """
 
         # test identical length of 4 Series
@@ -120,9 +125,14 @@ class PandasGraph:
         self._external_map = self._make_external_map(_s, _t)
         self._internal_map = self._make_internal_map(self._external_map)
 
+        # only the weights of the arcs kept: a one-way edge may have no
+        # reverse weight
+        data = _w.to_numpy(dtype=np.float64, na_value=np.nan)
+        if not np.isfinite(data).all():
+            raise ValueError("Weights must be finite numbers, without NaN or inf")
+
         rows = self.to_internal(_s)
         cols = self.to_internal(_t)
-        data = _w.to_numpy(dtype=np.float64)
 
         s = max(rows.max(), cols.max()) + 1
         self.G = ss.csr_array((data, (rows, cols)), shape=(s, s))
@@ -759,3 +769,325 @@ class PandasGraph:
             for _, group in starts.groupby(bins, observed=True, sort=False)
         ]
         return pd.concat(results)
+
+    # ----------------------------------------------------------------------------------
+    # Reach: best cost of every node from several starts
+
+    @cached_property
+    def _reach_graph(self) -> ss.csr_array:
+        """The graph as a directed matrix: both arcs of an undirected edge, and
+        the cheapest of parallel arcs"""
+        if self.directed:
+            return self.G
+
+        coo = self.G.tocoo()
+        rows = np.r_[coo.row, coo.col]
+        cols = np.r_[coo.col, coo.row]
+        data = np.r_[coo.data, coo.data]
+        # cheapest first, then keep the first arc of each (row, col)
+        order = np.lexsort((data, cols, rows))
+        rows, cols, data = rows[order], cols[order], data[order]
+        first = np.r_[True, (rows[1:] != rows[:-1]) | (cols[1:] != cols[:-1])]
+        n = self.G.shape[0]
+        return ss.csr_array((data[first], (rows[first], cols[first])), shape=(n, n))
+
+    @staticmethod
+    def _start_costs(starts: pd.Series):
+        """Groups, node ids and costs of starts, indexed by node ids or by
+        (group, node) ids.
+
+        Returns group codes, group labels (None without groups), node ids,
+        costs, and the names of the result index"""
+        if not isinstance(starts, pd.Series):
+            raise ValueError("starts must be a Series")
+
+        costs = starts.to_numpy(dtype=np.float64, na_value=np.nan)
+        # NaN fails both tests
+        if not (np.isfinite(costs) & (costs >= 0)).all():
+            raise ValueError("Start costs must be finite and non-negative")
+
+        index = starts.index
+        if not isinstance(index, pd.MultiIndex):
+            name = "node" if index.name is None else index.name
+            codes = np.zeros(len(index), dtype=np.int64)
+            return codes, None, index.to_numpy(), costs, [name]
+
+        if index.nlevels != 2:
+            raise ValueError("starts index must be node ids, or (group, node) ids")
+        codes, labels = pd.factorize(index.get_level_values(0), use_na_sentinel=False)
+        names = [
+            default if name is None else name
+            for name, default in zip(index.names, ("group", "node"), strict=True)
+        ]
+        return codes, labels, index.get_level_values(1).to_numpy(), costs, names
+
+    def _lowest_per_node(
+        self, codes: np.ndarray, nodes: np.ndarray, costs: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The lowest cost of each (code, internal node), ordered by code then
+        node"""
+        # one integer key per (code, node): a hash groupby is much faster
+        # than sorting on three keys
+        n = self.G.shape[0]
+        key = codes.astype(np.int64) * n + nodes
+        lowest = pd.Series(costs).groupby(key, sort=True).min()
+        key = lowest.index.to_numpy(dtype=np.int64)
+        return key // n, key % n, lowest.to_numpy()
+
+    @staticmethod
+    def _reach_series(codes, labels, nodes, costs, names) -> pd.Series:
+        """Series of costs indexed by node ids, or (group, node) ids if labels
+        are given, ordered by group then node"""
+        order = np.lexsort((nodes, codes))
+        codes, nodes, costs = codes[order], nodes[order], costs[order]
+        if labels is None:
+            index = pd.Index(nodes, name=names[0])
+        else:
+            index = pd.MultiIndex.from_arrays([labels.take(codes), nodes], names=names)
+        return pd.Series(costs, index=index, name="cost")
+
+    def _real_nodes(self) -> np.ndarray | None:
+        """Boolean mask of the internal nodes that are not multigraph dummies,
+        None if there are no dummies"""
+        if not self.multigraph:
+            return None
+        return self._external_map < self._multinodes.index.min()
+
+    def reach(
+        self,
+        starts: pd.Series,
+        limit: bool | float = False,
+        chunk_size: int | None = None,
+    ) -> pd.Series:
+        """Lowest cost of every node reached from several starts.
+
+        A node's cost is the lowest, over the starts, of the start's cost plus
+        the distance from the start to the node: each search starts from all
+        its starts at once.
+
+        Arguments:
+            starts : Series of start costs (finite, >= 0), indexed by node
+                ids for one search, or by (group, node) ids for one search
+                per group. A start repeated in a search keeps its lowest cost
+            limit : False for no limit, or the maximum cost of a node, start
+                cost included
+            chunk_size : number of groups computed at once, by default as
+                many as fit in 256 MiB
+
+        Returns:
+            Series "cost" indexed by node ids, or by (group, node) ids, ordered
+            by group, in order of first appearance, then by node id. Starts
+            are included at their cost if it is within limit.
+        """
+        limit = self._limit(limit)
+        codes, labels, nodes, costs, names = self._start_costs(starts)
+        internal = self.to_internal(nodes)
+        empty = np.zeros(0, dtype=np.int64)
+        if len(internal) == 0:
+            return self._reach_series(empty, labels, empty, np.zeros(0), names)
+
+        # one virtual source per group, with an arc to each of its starts
+        codes, internal, costs = self._lowest_per_node(codes, internal, costs)
+        graph = self._reach_graph
+        n = graph.shape[0]
+        n_groups = int(codes[-1]) + 1
+        size = self._chunk_size(chunk_size, 8)
+        chunk_starts = np.arange(0, n_groups, size)
+        bounds = np.searchsorted(codes, np.r_[chunk_starts, n_groups])
+        real = self._real_nodes()
+
+        res_codes, res_nodes, res_costs = [], [], []
+        for k, first in enumerate(chunk_starts):
+            k_groups = min(size, n_groups - first)
+            rows = slice(bounds[k], bounds[k + 1])
+            counts = np.bincount(codes[rows] - first, minlength=k_groups)
+            augmented = ss.csr_array(
+                (
+                    np.r_[graph.data, costs[rows]],
+                    np.r_[graph.indices, internal[rows]],
+                    np.r_[graph.indptr, graph.indptr[-1] + np.cumsum(counts)],
+                ),
+                shape=(n + k_groups, n + k_groups),
+            )
+            dist = sc.dijkstra(
+                augmented,
+                directed=True,
+                indices=np.arange(n, n + k_groups),
+                limit=limit,
+            )
+            dist = np.atleast_2d(dist)[:, :n]
+            reached = np.isfinite(dist)
+            if real is not None:
+                reached &= real
+            r, c = np.nonzero(reached)
+            res_codes.append(r + first)
+            res_nodes.append(c)
+            res_costs.append(dist[r, c])
+            # free the chunk's matrix before computing the next one
+            del dist, reached, augmented
+
+        return self._reach_series(
+            np.concatenate(res_codes),
+            labels,
+            self.to_external(np.concatenate(res_nodes)),
+            np.concatenate(res_costs),
+            names,
+        )
+
+    def reach_table(
+        self,
+        starts: pd.Index | np.ndarray | list,
+        limit: bool | float,
+        chunk_size: int | None = None,
+    ) -> "ReachTable":
+        """Costs from each start to the nodes it reaches within limit, to be
+        combined many times with start costs by ReachTable.combine.
+
+        Arguments:
+            starts : node ids, duplicates are computed once
+            limit : maximum cost stored, False for no limit
+            chunk_size : number of starts computed at once, by default as
+                many as fit in 256 MiB
+        """
+        return ReachTable(self, starts, limit, chunk_size)
+
+
+class ReachTable:
+    """Costs from start nodes to the nodes they reach within a limit.
+
+    Built by PandasGraph.reach_table, the table is computed once: combine then
+    gives, for any start costs, the same lowest costs as PandasGraph.reach,
+    without a new search. Costs are stored as float32.
+
+    Attributes:
+        graph : the PandasGraph
+        starts : pd.Index of start node ids
+        limit : maximum cost stored, inf without limit
+        offsets : int64 array, the nodes reached from starts[i] are
+            nodes[offsets[i]:offsets[i + 1]]
+        nodes : internal indices of the reached nodes, int32 below 2**31 nodes
+        costs : float32 array, cost of each reached node from its start
+    """
+
+    def __init__(
+        self,
+        graph: PandasGraph,
+        starts: pd.Index | np.ndarray | list,
+        limit: bool | float,
+        chunk_size: int | None = None,
+    ):
+        self.graph = graph
+        self.limit = graph._limit(limit)
+        ids = pd.unique(np.asarray(starts))
+        if len(ids) == 0:
+            # an empty list gives float ids
+            ids = ids.astype(np.int64)
+        self.starts = pd.Index(ids, name="start")
+        internal = graph.to_internal(ids)
+
+        n = graph.G.shape[0]
+        node_type = np.int32 if n < 2**31 else np.int64
+        size = graph._chunk_size(chunk_size, 8)
+        real = graph._real_nodes()
+
+        counts, nodes, costs = [], [], []
+        for first in range(0, len(internal), size):
+            dist = graph._dijkstra(
+                internal[first : first + size], self.limit, predecessors=False
+            )
+            reached = np.isfinite(dist)
+            if real is not None:
+                reached &= real
+            r, c = np.nonzero(reached)
+            counts.append(np.bincount(r, minlength=dist.shape[0]))
+            nodes.append(c.astype(node_type))
+            costs.append(dist[r, c].astype(np.float32))
+            # free the chunk's matrix before computing the next one
+            del dist, reached
+
+        self.offsets = np.zeros(len(ids) + 1, dtype=np.int64)
+        if counts:
+            np.cumsum(np.concatenate(counts), out=self.offsets[1:])
+        self.nodes = np.concatenate(nodes) if nodes else np.zeros(0, node_type)
+        self.costs = np.concatenate(costs) if costs else np.zeros(0, np.float32)
+
+    def __len__(self) -> int:
+        return len(self.starts)
+
+    def __repr__(self) -> str:
+        return (
+            f"ReachTable({len(self.starts)} starts, {len(self.nodes)} costs, "
+            f"limit={self.limit})"
+        )
+
+    @property
+    def nbytes(self) -> int:
+        """Memory used by the offsets, nodes and costs arrays"""
+        return self.offsets.nbytes + self.nodes.nbytes + self.costs.nbytes
+
+    def combine(
+        self,
+        starts: pd.Series,
+        limit: bool | float = False,
+        cap: float | None = None,
+    ) -> pd.Series:
+        """Lowest cost of every node reached from several starts, as
+        PandasGraph.reach, from the costs of the table.
+
+        A node's cost is the lowest, over the starts, of the start's cost plus
+        the table cost from the start to the node, if the table cost is within
+        cap and the total within limit. With limit at most the table limit and
+        no cap, the result is the one of reach, up to float32 rounding.
+
+        Arguments:
+            starts : Series of start costs (finite, >= 0), indexed by start
+                node ids for one search, or by (group, start) ids for one
+                search per group. Every start must be in the table
+            limit : False for no limit, or the maximum cost of a node, start
+                cost included
+            cap : maximum table cost from a start, by default the table limit.
+                Above the table limit, raise a ValueError
+
+        Returns:
+            Series "cost" indexed by node ids, or by (group, node) ids, ordered
+            by group, in order of first appearance, then by node id.
+        """
+        limit = PandasGraph._limit(limit)
+        cap = self.limit if cap is None else float(cap)
+        if cap > self.limit:
+            raise ValueError(f"cap {cap} is above the table limit {self.limit}")
+
+        codes, labels, ids, start_costs, names = PandasGraph._start_costs(starts)
+        pos = self.starts.get_indexer(ids)
+        if (pos < 0).any():
+            unknown = pd.unique(ids[pos < 0])[:5]
+            raise ValueError(f"Starts not in table: {unknown.tolist()}")
+
+        # the table rows of every start, one after the other
+        lengths = self.offsets[pos + 1] - self.offsets[pos]
+        entry = np.repeat(np.arange(len(pos)), lengths)
+        shift = np.cumsum(lengths) - lengths - self.offsets[pos]
+        flat = np.arange(lengths.sum()) - np.repeat(shift, lengths)
+
+        cost = self.costs[flat]
+        keep = cost <= cap
+        entry, flat = entry[keep], flat[keep]
+        total = start_costs[entry] + cost[keep].astype(np.float64)
+        keep = total <= limit
+        entry, flat, total = entry[keep], flat[keep], total[keep]
+
+        codes, nodes, total = self.graph._lowest_per_node(
+            codes[entry], self.nodes[flat], total
+        )
+        nodes = self.graph.to_external(nodes)
+        return PandasGraph._reach_series(codes, labels, nodes, total, names)
+
+    def to_series(self) -> pd.Series:
+        """Table costs as float64, indexed by (start, node) ids, in table
+        order"""
+        counts = np.diff(self.offsets)
+        index = pd.MultiIndex.from_arrays(
+            [self.starts.repeat(counts), self.graph.to_external(self.nodes)],
+            names=["start", "node"],
+        )
+        return pd.Series(self.costs.astype(np.float64), index=index, name="cost")
