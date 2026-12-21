@@ -438,6 +438,48 @@ class TestPointReachTable:
 
 
 # -------------------------------------------------------------------------------------
+# Aggregate from points
+
+
+def _value_points() -> gpd.GeoDataFrame:
+    """Near node 0, near node 3, and one far from any node"""
+    return gpd.GeoDataFrame(
+        {"a": [1.0, 10.0, 100.0], "b": [2.0, np.nan, 200.0]},
+        geometry=[Point(5, 0), Point(295, 0), Point(150, 500)],
+        crs=CRS,
+    )
+
+
+class TestAggregatePoints:
+    def test_sum(self, chain):
+        with pytest.warns(UserWarning, match="1 points further than max_snap"):
+            res = chain.aggregate_points(_value_points(), "a", 30, max_snap=50)
+        assert isinstance(res, gpd.GeoDataFrame)
+        assert list(res.columns) == ["node", "a", "geometry"]
+        # 0 -(10)- 1 -(20)- 2 -(30)- 3: node 2 reaches 0 and 3 at 30
+        assert dict(zip(res["node"], res["a"], strict=True)) == {
+            0: 1.0,
+            1: 1.0,
+            2: 11.0,
+            3: 10.0,
+        }
+        assert res.geometry.x.tolist() == [0.0, 100.0, 200.0, 300.0]
+
+    def test_columns_and_distances(self, chain):
+        points = _value_points().iloc[:2]
+        res = chain.aggregate_points(points, ["a", "b"], [10, 30], agg="count")
+        assert list(res.columns) == ["node", "a_10", "a_30", "b_10", "b_30", "geometry"]
+        row = res.set_index("node").loc[2]
+        assert (row["a_10"], row["a_30"], row["b_10"], row["b_30"]) == (0, 2, 0, 1)
+
+    def test_invalid(self, chain):
+        with pytest.raises(TypeError):
+            chain.aggregate_points(_value_points().geometry, "a", 30)
+        with pytest.raises(ValueError, match="missing"):
+            chain.aggregate_points(_value_points(), ["a", "missing"], 30)
+
+
+# -------------------------------------------------------------------------------------
 # Optional geo dependencies
 
 
@@ -450,10 +492,11 @@ def _run(code: str) -> str:
 
 class TestOptionalImport:
     def test_import_without_geopandas(self):
-        """Importing pandasgraph does not import geopandas or shapely."""
+        """Importing pandasgraph does not import geopandas, shapely or pandana."""
         out = _run(
             "import sys, pandasgraph\n"
-            "print(sorted(m for m in ('geopandas', 'shapely') if m in sys.modules))"
+            "print(sorted(m for m in ('geopandas', 'shapely', 'pandana') "
+            "if m in sys.modules))"
         )
         assert out == "[]"
 

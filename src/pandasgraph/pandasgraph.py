@@ -6,6 +6,7 @@ import pyarrow as pa
 import scipy.sparse as ss
 import scipy.sparse.csgraph as sc
 
+from pandasgraph.aggregate import aggregate as _aggregate
 from pandasgraph.utils import csr_to_source_target
 
 
@@ -950,6 +951,70 @@ class PandasGraph:
                 many as fit in 256 MiB
         """
         return ReachTable(self, starts, limit, chunk_size)
+
+    # ----------------------------------------------------------------------------------
+    # Aggregate: values within a distance of every node
+
+    def aggregate(
+        self,
+        values: pd.Series | pd.DataFrame,
+        distance: float | list[float],
+        agg: str = "sum",
+        decay: str = "flat",
+        direction: str = "from",
+        engine: str = "scipy",
+        precompute: bool | float | None = None,
+        memory: float | int = 0.1,
+        chunk_size: int | None = None,
+    ) -> pd.Series | pd.DataFrame:
+        """Aggregate, for every node, the values of the nodes within distance:
+        jobs reachable in 30 minutes, shops within 500 m...
+
+        Arguments:
+            values : Series or DataFrame of numbers indexed by node ids, several
+                rows may have the same node. NaN are ignored
+            distance : maximum distance, included, or a list of distances
+                computed at once
+            agg : "sum", "count", "mean", "min" or "max"
+            decay : weight of a value at distance d within radius D, for sum
+                and mean only: "flat" (1), "linear" (1 - d / D) or "exp"
+                ("exponential", exp(-d / D)). mean is the mean of the weighted
+                values, as in pandana, not a weighted mean
+            direction : "from" for the values reached from each node, "to" for
+                the values that reach each node. Same results if undirected
+            engine : "scipy" (exact, one Dijkstra per node with values) or
+                "pandana" (optional dependency, AGPL-3.0, multithreaded). pandana
+                truncates each arc weight to 0.001 and stores values as
+                float32: use units such as seconds or meters. Arcs of weight 0
+                count 0.001
+            precompute : pandana only, distance of the ranges cached for every
+                node, which speeds up aggregations up to that distance. None
+                estimates the largest one, at most distance, that fits in
+                memory; False does not precompute
+            memory : pandana only, budget of the precompute estimate: a float
+                in (0, 1] is a fraction of the total memory (of the machine,
+                not of a container), an int a number of bytes
+            chunk_size : scipy only, number of nodes with values computed at
+                once, by default as many as fit in 256 MiB
+
+        Returns:
+            For every node, indexed by node id: a Series for a Series of values
+            and one distance, otherwise a DataFrame with one column per value
+            column, per distance, or per (column, distance). Nodes without any
+            value get 0 for sum and count, NaN for mean, min and max.
+        """
+        return _aggregate(
+            self,
+            values,
+            distance,
+            agg=agg,
+            decay=decay,
+            direction=direction,
+            engine=engine,
+            precompute=precompute,
+            memory=memory,
+            chunk_size=chunk_size,
+        )
 
 
 class ReachTable:
