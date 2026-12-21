@@ -106,7 +106,7 @@ g.isochrones(starts, limit=True)
 
 ## Building a topology from lines
 
-`topology` gives source and target node ids to a GeoSeries of LineStrings, from their first and last points. Points closer than `tolerance` share the same node.
+`topology` gives source and target node ids to a GeoSeries of LineStrings, from their first and last points. Points within `tolerance` of each other share the same node, and so do points joined by a chain of such points. `tolerance` is in the units of the coordinates: project lines in a geographic CRS first, `topology` warns otherwise. Geometries other than LineStrings raise a `TypeError`, empty LineStrings a `ValueError`.
 
 ```python
 import geopandas as gpd

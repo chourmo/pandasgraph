@@ -4,7 +4,9 @@ import numpy as np
 import pandas as pd
 import geopandas as gpd
 import pytest
-from shapely.geometry import LineString
+import warnings
+
+from shapely.geometry import LineString, MultiLineString, Point
 
 from pandasgraph.topology import szudzik_pairing, first_last_points, topology
 
@@ -125,8 +127,129 @@ class TestTopology:
         assert targets.iloc[0] == sources.iloc[1]
 
     def test_wrong_geometry_type_raises(self):
-        from shapely.geometry import Point
-
         pts = gpd.GeoSeries([Point(0, 0), Point(1, 1)])
-        with pytest.raises(AttributeError):
+        with pytest.raises(TypeError, match="LineStrings"):
             topology(pts)
+
+
+class TestSzudzikCollisions:
+    def test_no_collision_when_y_above_x(self):
+        """Distinct points must keep distinct ids, also when y is always
+        greater than x, as in projected French coordinates."""
+        xs, ys = np.meshgrid(np.arange(0, 3, 0.1), np.arange(10, 13, 0.1))
+        x = pd.Series(xs.ravel().round(1))
+        y = pd.Series(ys.ravel().round(1))
+        ids = szudzik_pairing(x, y)
+        assert len(set(ids)) == len(x)
+
+
+class TestFirstLastPointsIndex:
+    def test_duplicated_index_labels(self):
+        """Lines sharing an index label are not merged."""
+        lines = gpd.GeoSeries(
+            [
+                LineString([(0, 0), (1, 0)]),
+                LineString([(5, 5), (6, 5)]),
+                LineString([(9, 9), (9, 8)]),
+            ],
+            index=[7, 7, 8],
+        )
+        result = first_last_points(lines)
+        assert result["geomid"].tolist() == [7, 7, 7, 7, 8, 8]
+        assert result[["x", "y"]].values.tolist() == [
+            [0, 0], [1, 0], [5, 5], [6, 5], [9, 9], [9, 8]
+        ]
+
+
+class TestTopologySnapping:
+    def test_readme_example(self):
+        lines = gpd.GeoSeries(
+            [
+                LineString([(0, 0), (1, 0)]),
+                LineString([(1, 0.05), (2, 0)]),
+                LineString([(2, 0), (2, 1)]),
+            ]
+        )
+        sources, targets = topology(lines, tolerance=0.1)
+        assert sources.tolist() == [0, 1, 2]
+        assert targets.tolist() == [1, 2, 3]
+
+    def test_snapping_is_transitive(self):
+        """0 and 1.6 are joined through 0.8: the three points share a node."""
+        lines = gpd.GeoSeries(
+            [
+                LineString([(0, 0), (0, 10)]),
+                LineString([(0.8, 0), (0.8, -10)]),
+                LineString([(1.6, 0), (1.6, 10)]),
+            ]
+        )
+        sources, targets = topology(lines, tolerance=1)
+        assert sources.nunique() == 1
+        assert targets.nunique() == 3
+
+    def test_small_tolerance_keeps_close_points(self):
+        """Points further apart than tolerance stay apart, however close."""
+        lines = gpd.GeoSeries(
+            [LineString([(0, 0), (1, 0)]), LineString([(1.04, 0), (2, 0)])]
+        )
+        sources, targets = topology(lines, tolerance=0.01)
+        assert targets.iloc[0] != sources.iloc[1]
+
+    def test_zero_tolerance_joins_identical_points(self):
+        lines = gpd.GeoSeries(
+            [LineString([(0, 0), (1, 0)]), LineString([(1, 0), (2, 0)])]
+        )
+        sources, targets = topology(lines, tolerance=0)
+        assert targets.iloc[0] == sources.iloc[1]
+        assert len(set(sources) | set(targets)) == 3
+
+    def test_geographic_crs(self):
+        """A 3 km line in degrees keeps two nodes, with a warning."""
+        lines = gpd.GeoSeries([LineString([(5.40, 43.30), (5.43, 43.30)])], crs=4326)
+        with pytest.warns(UserWarning, match="Geographic CRS"):
+            sources, targets = topology(lines, tolerance=0.0001)
+        assert sources.iloc[0] != targets.iloc[0]
+
+    def test_projected_crs_no_warning(self):
+        lines = gpd.GeoSeries([LineString([(0, 0), (1, 0)])], crs=2154)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            topology(lines)
+
+    def test_duplicated_index_labels(self):
+        lines = gpd.GeoSeries(
+            [LineString([(0, 0), (1, 0)]), LineString([(1, 0), (2, 0)])],
+            index=[3, 3],
+        )
+        sources, targets = topology(lines, tolerance=0.1)
+        assert sources.tolist() == [0, 1]
+        assert targets.tolist() == [1, 2]
+        assert list(sources.index) == [3, 3]
+
+    def test_empty(self):
+        sources, targets = topology(gpd.GeoSeries([], dtype="geometry"))
+        assert len(sources) == 0 and len(targets) == 0
+
+
+class TestTopologyGeometryChecks:
+    def test_multilinestring_after_linestring(self):
+        lines = gpd.GeoSeries(
+            [
+                LineString([(0, 0), (1, 0)]),
+                MultiLineString([[(5, 5), (6, 6)], [(7, 7), (8, 8)]]),
+            ]
+        )
+        with pytest.raises(TypeError, match="MultiLineString"):
+            topology(lines)
+
+    def test_single_wrong_geometry(self):
+        with pytest.raises(TypeError, match="Point"):
+            topology(gpd.GeoSeries([Point(0, 0)]))
+
+    def test_missing_geometry(self):
+        with pytest.raises(TypeError, match="None"):
+            topology(gpd.GeoSeries([LineString([(0, 0), (1, 0)]), None]))
+
+    def test_empty_linestring(self):
+        with pytest.raises(ValueError, match="empty"):
+            topology(gpd.GeoSeries([LineString([(0, 0), (1, 0)]), LineString()]))
