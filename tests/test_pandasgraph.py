@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from pandasgraph.pandasgraph import PandasGraph
@@ -648,3 +649,130 @@ class TestPairIndexNames:
         assert dist["distance"].to_dict() == {(0, 3): 3.0, (0, 1): 1.0, (2, 3): 1.0}
         paths = chain_undirected.shortest_paths(pd.Series(2.0, index=idx), limit=True)
         assert sorted(paths.index) == [(0, 1), (2, 3)]
+
+
+# -------------------------------------------------------------------------------------
+# Pairs without padding: duplicates, order, chunks, path type
+
+
+@pytest.fixture
+def grid_graph():
+    """Weighted 6 x 6 grid, node ids 0..35."""
+    k = 6
+    ids = np.arange(k * k).reshape(k, k)
+    s = np.r_[ids[:, :-1].ravel(), ids[:-1, :].ravel()]
+    t = np.r_[ids[:, 1:].ravel(), ids[1:, :].ravel()]
+    w = np.random.default_rng(0).uniform(1, 10, len(s))
+    return PandasGraph(pd.Series(s), pd.Series(t), weights=pd.Series(w))
+
+
+def _uneven_pairs():
+    """One source with many targets, others with one: padding was costly."""
+    src = [0] * 20 + [7, 13, 35, 35, 22]
+    tgt = list(range(1, 21)) + [7, 0, 0, 1, 30]
+    return pd.Series(
+        np.linspace(5, 30, len(src)),
+        index=pd.MultiIndex.from_arrays([src, tgt], names=["source", "target"]),
+    )
+
+
+class TestPairsWithoutPadding:
+    @pytest.mark.parametrize("method", ["shortest_paths", "shortest_distances"])
+    def test_duplicated_pairs(self, chain_undirected, method):
+        """Each input pair gives one row, with its own value."""
+        idx = pd.MultiIndex.from_tuples(
+            [(0, 3), (0, 3), (0, 3), (0, 1)], names=["source", "target"]
+        )
+        pairs = pd.Series([5.0, 6.0, 7.0, 9.0], index=idx)
+        res = getattr(chain_undirected, method)(pairs)
+        assert list(res.index) == list(idx)
+        assert res["base_distance"].tolist() == [5.0, 6.0, 7.0, 9.0]
+        assert res["distance"].tolist() == [3.0, 3.0, 3.0, 1.0]
+
+    @pytest.mark.parametrize("method", ["shortest_paths", "shortest_distances"])
+    def test_duplicated_pairs_own_limits(self, chain_undirected, method):
+        """limit=True: each copy of a pair is kept or dropped by its own value."""
+        idx = pd.MultiIndex.from_tuples(
+            [(0, 3), (0, 3), (0, 3), (0, 1), (2, 0)], names=["source", "target"]
+        )
+        pairs = pd.Series([2.0, 3.0, 7.0, 9.0, 1.0], index=idx)
+        res = getattr(chain_undirected, method)(pairs, limit=True)
+        assert list(res.index) == [(0, 3), (0, 3), (0, 1)]
+        assert res["base_distance"].tolist() == [3.0, 7.0, 9.0]
+
+    @pytest.mark.parametrize("method", ["shortest_paths", "shortest_distances"])
+    def test_input_order(self, grid_graph, method):
+        pairs = _uneven_pairs()
+        res = getattr(grid_graph, method)(pairs)
+        assert list(res.index) == list(pairs.index)
+
+    def test_uneven_paths_match_distances(self, grid_graph):
+        pairs = _uneven_pairs()
+        paths = grid_graph.shortest_paths(pairs)
+        dist = grid_graph.shortest_distances(pairs)
+        assert np.allclose(paths["distance"], dist["distance"])
+        weights = {}
+        for s, t, w in zip(
+            *[grid_graph.edges()[c] for c in ("source", "target")],
+            grid_graph.G.data,
+            strict=True,
+        ):
+            weights[(s, t)] = weights[(t, s)] = w
+        for (source, target), row in paths.iterrows():
+            path = list(row["path"])
+            assert path[0] == source and path[-1] == target
+            length = sum(weights[e] for e in zip(path[:-1], path[1:], strict=True))
+            assert np.isclose(length, row["distance"])
+
+    def test_path_dtype(self, chain_undirected):
+        paths = chain_undirected.shortest_paths(_make_pairs([(0, 3)]))
+        assert paths["path"].dtype == pd.ArrowDtype(pa.list_(pa.int64()))
+        assert paths["path"].list.len().tolist() == [4]
+
+    def test_empty_pairs(self, chain_undirected):
+        idx = pd.MultiIndex.from_arrays([[], []], names=["source", "target"])
+        pairs = pd.Series([], index=idx, dtype=float)
+        assert len(chain_undirected.shortest_paths(pairs)) == 0
+        assert len(chain_undirected.shortest_distances(pairs)) == 0
+
+
+class TestChunks:
+    @pytest.mark.parametrize("chunk_size", [1, 2, 3, 100])
+    @pytest.mark.parametrize("limit", [False, 12.0, True])
+    def test_same_results(self, grid_graph, chunk_size, limit):
+        pairs = _uneven_pairs()
+        for method in ("shortest_distances", "shortest_paths"):
+            ref = getattr(grid_graph, method)(pairs, limit=limit).sort_index()
+            res = getattr(grid_graph, method)(
+                pairs, limit=limit, chunk_size=chunk_size
+            ).sort_index()
+            assert list(res.index) == list(ref.index)
+            assert np.allclose(res["distance"], ref["distance"])
+            if method == "shortest_paths":
+                assert res["path"].tolist() == ref["path"].tolist()
+
+    @pytest.mark.parametrize("chunk_size", [1, 2, 100])
+    def test_isochrones(self, sparse_ids, chunk_size):
+        starts = _starts({10: 3.5, 60: 1, 40: 2})
+        for limit in (False, 3, True):
+            ref = sparse_ids.isochrones(starts, limit=limit).sort_index()
+            res = sparse_ids.isochrones(
+                starts, limit=limit, chunk_size=chunk_size
+            ).sort_index()
+            assert res.to_dict() == ref.to_dict()
+
+    def test_multigraph_paths(self):
+        g = PandasGraph(
+            pd.Series([0, 0, 1, 2]),
+            pd.Series([1, 1, 2, 3]),
+            weights=pd.Series([2.0, 1.0, 1.0, 1.0]),
+        )
+        pairs = _make_pairs([(0, 3), (3, 0), (1, 0)])
+        for chunk_size in (1, None):
+            res = g.shortest_paths(pairs, chunk_size=chunk_size)
+            assert res["path"].tolist() == [[0, 1, 2, 3], [3, 2, 1, 0], [1, 0]]
+            assert res["distance"].tolist() == [3.0, 3.0, 1.0]
+
+    def test_invalid_chunk_size(self, chain_undirected):
+        with pytest.raises(ValueError, match="chunk_size"):
+            chain_undirected.shortest_distances(_make_pairs([(0, 3)]), chunk_size=0)
