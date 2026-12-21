@@ -1,17 +1,27 @@
+import warnings
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import scipy.sparse as ss
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import KDTree
 
 
 def first_last_points(lines: gpd.GeoSeries, position: bool = False) -> pd.DataFrame:
-    nodes = lines.get_coordinates()
-    nodes = nodes.reset_index(names="geomid")
-    nodes = nodes.loc[
-        (nodes.geomid != nodes.geomid.shift(1))
-        | (nodes.geomid != nodes.geomid.shift(-1))
-    ]
-    nodes = nodes.reset_index(drop=True)
+    """Return the first and last points of each line, in the order of lines.
+
+    Columns are geomid (the line's index label), x and y, and type ("first" or
+    "last") if position is True.
+    """
+    # coordinates by position: lines sharing an index label stay apart
+    coords = lines.reset_index(drop=True).get_coordinates()
+    geom = coords.index.to_numpy()
+    first = np.r_[True, geom[1:] != geom[:-1]]
+    last = np.r_[geom[:-1] != geom[1:], True]
+
+    nodes = coords.loc[first | last].reset_index(names="geomid")
+    nodes["geomid"] = lines.index[nodes["geomid"].to_numpy()]
 
     if not position:
         return nodes
@@ -21,7 +31,7 @@ def first_last_points(lines: gpd.GeoSeries, position: bool = False) -> pd.DataFr
     return nodes
 
 
-def szudzik_pairing(x: pd.Series, y: pd.Series, scale: int = 10) -> pd.Series:
+def szudzik_pairing(x: pd.Series, y: pd.Series, scale: int = 10) -> np.ndarray:
     """Return a unique id by combining x and y, if float, multiply by scale and round to int"""
 
     def _to_int(value, scale):
@@ -31,55 +41,73 @@ def szudzik_pairing(x: pd.Series, y: pd.Series, scale: int = 10) -> pd.Series:
 
     _x = _to_int(x, scale)
     _y = _to_int(y, scale)
+    # the pairing is unique for non-negative integers: compare the shifted
+    # values, not x and y
     results = _x * _x + _x + _y
-    results.loc[x < y] = _y * _y + _x
+    results.loc[_x < _y] = _y * _y + _x
     return pd.factorize(results)[0]
 
 
 def topology(
     gdf: gpd.GeoSeries, tolerance: int | float = 1
-) -> tuple[gpd.GeoSeries, gpd.GeoSeries]:
+) -> tuple[pd.Series, pd.Series]:
     """
-    Return two Series for sources and targets to a GeoDataFrame of LineStrings based on intersections.
+    Return two Series for sources and targets to a GeoSeries of LineStrings based on their first and last points.
+
+    Points within tolerance of each other share the same node, and so do
+    points joined by a chain of such points.
 
     Args:
         gdf : GeoSeries of LineStrings
-        tolerance : distance tolerance for snapping nodes together
-        source_col : name of the source column
-        target_col : name of the target column
+        tolerance : distance tolerance for snapping nodes together, in the
+            units of the coordinates (degrees in a geographic CRS)
 
     Returns:
-        Source and target Series aligned to gdf index
+        Source and target Series of node ids aligned to gdf index, ids
+        numbered from 0 in the order of lines
     """
 
     # check geometry types
     geo_types = gdf.geom_type
-    if len(geo_types) > 1 and geo_types.iloc[0] != "LineString":
-        raise AttributeError("Geometry must all be LineStrings")
+    wrong = geo_types != "LineString"
+    if wrong.any():
+        found = geo_types.loc[wrong].fillna("None").unique()[:5].tolist()
+        raise TypeError(f"Geometries must all be LineStrings, found {found}")
+    if gdf.is_empty.any():
+        raise ValueError("Geometries must not be empty LineStrings")
+    if gdf.crs is not None and gdf.crs.is_geographic:
+        warnings.warn(
+            "Geographic CRS: tolerance is in degrees, project the lines to "
+            "snap nodes by a distance in meters",
+            UserWarning,
+            stacklevel=2,
+        )
 
-    # Extract start and end points
+    if len(gdf) == 0:
+        empty = pd.Series([], index=gdf.index, dtype="int64", name="id")
+        return empty, empty.copy()
+
+    # first and last point of each line, on alternate rows
     nodes = first_last_points(gdf, position=False)
 
-    # add a unique id for x and y
-    nodes["id"] = szudzik_pairing(nodes["x"], nodes["y"], scale=10)
+    # identical coordinates are the same point
+    points, inverse = np.unique(
+        nodes[["x", "y"]].to_numpy(), axis=0, return_inverse=True
+    )
+    inverse = inverse.reshape(-1)
 
-    # Filter non duplicated coordinates
-    pts = nodes[["x", "y", "id"]].drop_duplicates(subset="id", ignore_index=True)
+    # points within tolerance share a node: connected components of the
+    # graph of close pairs, so that snapping is transitive
+    pairs = KDTree(points).query_pairs(r=tolerance, output_type="ndarray")
+    n = len(points)
+    close = ss.coo_array(
+        (np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)
+    )
+    _, labels = connected_components(close, directed=False)
 
-    tree = KDTree(pts.set_index("id").to_numpy())
-    pairs = tree.query_pairs(r=tolerance)
+    # node ids numbered in the order of lines
+    ids = pd.factorize(labels[inverse])[0]
 
-    # map pairs to pts index
-    array = pts.index.to_numpy()
-    mapper = {np.take(array, x[1]): np.take(array, x[0]) for x in pairs}
-
-    nodes = pd.merge(nodes, pts, left_on="id", right_index=True, how="left")
-    nodes["id"] = nodes["id"].replace(mapper)
-
-    starts = nodes["id"].iloc[::2]
-    starts.index = gdf.index
-    ends = nodes["id"].iloc[1::2]
-    ends.index = gdf.index
-
-    # return by splitting odd and even rows, as start and end
+    starts = pd.Series(ids[::2], index=gdf.index, name="id")
+    ends = pd.Series(ids[1::2], index=gdf.index, name="id")
     return starts, ends
