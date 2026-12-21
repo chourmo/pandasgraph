@@ -130,6 +130,14 @@ g.reach(starts, limit=4)
 
 Each search is a single Dijkstra from a virtual source linked to its starts. Results are ordered by group, in order of first appearance, then by node id. `chunk_size` sets the number of groups computed at once.
 
+`reverse=True` gives instead the cost from each node to the starts: on a directed graph, the time to the nearest equipment of each group, one-way streets included. It is the same as `reverse=False` on an undirected graph, and `reach_table`, `reach_points` and `points_reach_table` take it too.
+
+```python
+equipments = pd.Series(0.0, index=pd.MultiIndex.from_arrays(
+    [["school", "school", "pharmacy"], [20, 50, 40]], names=["type", "node"]))
+g.reach(equipments, limit=900, reverse=True)   # (type, node) -> time to the nearest
+```
+
 When the same starts are used many times with different costs, `reach_table` computes the distances from each start once, up to a limit, and `combine` adds the start costs without a new search:
 
 ```python
@@ -141,6 +149,28 @@ table.nbytes                              # memory of the table
 ```
 
 `combine` gives the result of `reach` when `limit` is at most the table limit, up to the rounding of costs stored as float32. `cap` bounds the cost from each start; above the table limit it raises a `ValueError`, and so does a start that is not in the table.
+
+## Nearest starts
+
+`reach_k` gives the `k` nearest starts of every node and their costs, as pandana `nearest_pois`: the 3 nearest pharmacies, the nearest school of each type... Starts are given as in `reach`, a Series of start costs indexed by node ids, or by `(group, node)` ids for the nearest starts of each group. With `reverse=True`, costs are from each node to the starts, the usual case for the time to the nearest equipment on a directed graph.
+
+```python
+equipments = pd.Series(0.0, index=pd.MultiIndex.from_arrays(
+    [["school", "school", "pharmacy"], [20, 50, 40]], names=["type", "node"]))
+
+g.reach_k(equipments, k=2, limit=9, reverse=True)
+#                   start  cost
+# type   node rank
+# school 10   1        20   1.0
+#             2        50   8.0
+#        20   1        20   0.0
+#             2        50   7.0
+# ...
+```
+
+The result is indexed by `[group,] node, rank`, with the node id of each start and its cost; ties are ranked by start id, and a node with fewer than `k` starts within `limit` has fewer rows. `k=1` runs a single Dijkstra per group, the same cost as `reach` with the nearest start in addition; `k > 1` runs one Dijkstra per start, by chunks (`chunk_size`): with many starts and a large `limit`, the multithreaded pandana engine can be faster.
+
+`engine="pandana"` uses pandana `nearest_pois` (optional dependency, AGPL-3.0). It needs a finite `limit` and start costs of 0, and truncates each arc weight to 0.001; `precompute` and `memory` work as in `aggregate`.
 
 ## Aggregating values within a distance
 

@@ -195,11 +195,13 @@ def _scipy_aggregate(
     chunk_size: int | None,
 ) -> np.ndarray:
     """Array of shape (columns, distances, internal nodes)"""
-    reach = graph._reach_graph
     # "from": a node gets the values it reaches, so search from each node with
     # values on the reversed graph
-    search = reach.T.tocsr() if direction == "from" else reach
-    n = reach.shape[0]
+    if direction == "from":
+        search = graph._reach_graph_reversed
+    else:
+        search = graph._reach_graph
+    n = search.shape[0]
     n_cols = values.sums.shape[1]
     shape = (n_cols, len(distances), n)
     sums = np.zeros(shape)
@@ -271,8 +273,10 @@ def _pandana_arcs(graph: PandasGraph, direction: str) -> ss.csr_array:
     pandana counts arcs of weight 0 as 0.001: the dummy nodes of a multigraph,
     joined by an arc of weight 0, are contracted, each path x -> dummy -> y
     becoming an arc x -> y. Dummy nodes are left without arcs."""
-    reach = graph._reach_graph
-    arcs = reach if direction == "from" else reach.T.tocsr()
+    if direction == "from":
+        arcs = graph._reach_graph
+    else:
+        arcs = graph._reach_graph_reversed
     real = graph._real_nodes()
     if real is None:
         return arcs
@@ -360,6 +364,33 @@ def _pandana_network(graph: PandasGraph, direction: str, precompute: float | Non
     return net
 
 
+def pandana_network(
+    graph: PandasGraph,
+    direction: str,
+    precompute: bool | float | None,
+    memory: float | int,
+    distance: float,
+):
+    """The pandana network of a direction, precomputed as asked: None
+    estimates the largest distance, at most distance, that fits in memory"""
+    _import_pandana()
+    if precompute is None:
+        budget = memory_budget(memory)
+        arcs = _pandana_arcs(graph, direction)
+        precompute = precompute_distance(arcs, distance, budget)
+    elif precompute is False:
+        precompute = None
+    elif precompute is True or not (
+        isinstance(precompute, (int, float, np.integer, np.floating))
+        and np.isfinite(precompute)
+        and precompute > 0
+    ):
+        raise ValueError("precompute must be None, False or a positive number")
+    else:
+        precompute = float(precompute)
+    return _pandana_network(graph, direction, precompute)
+
+
 def _pandana_aggregate(
     graph: PandasGraph,
     internal: np.ndarray,
@@ -372,22 +403,8 @@ def _pandana_aggregate(
     memory: float | int,
 ) -> np.ndarray:
     """Array of shape (columns, distances, internal nodes)"""
-    _import_pandana()
     dmax = float(distances.max())
-    if precompute is None:
-        budget = memory_budget(memory)
-        precompute = precompute_distance(_pandana_arcs(graph, direction), dmax, budget)
-    elif precompute is False:
-        precompute = None
-    elif precompute is True or not (
-        isinstance(precompute, (int, float, np.integer, np.floating))
-        and np.isfinite(precompute)
-        and precompute > 0
-    ):
-        raise ValueError("precompute must be None, False or a positive number")
-    else:
-        precompute = float(precompute)
-    net = _pandana_network(graph, direction, precompute)
+    net = pandana_network(graph, direction, precompute, memory, dmax)
 
     n = graph._reach_graph.shape[0]
     data = frame.to_numpy()

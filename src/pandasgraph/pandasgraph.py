@@ -7,6 +7,7 @@ import scipy.sparse as ss
 import scipy.sparse.csgraph as sc
 
 from pandasgraph.aggregate import aggregate as _aggregate
+from pandasgraph.nearest import reach_k as _reach_k
 from pandasgraph.utils import csr_to_source_target
 
 
@@ -792,6 +793,14 @@ class PandasGraph:
         n = self.G.shape[0]
         return ss.csr_array((data[first], (rows[first], cols[first])), shape=(n, n))
 
+    @cached_property
+    def _reach_graph_reversed(self) -> ss.csr_array:
+        """_reach_graph with every arc reversed: a search on it gives the costs
+        from each node to its sources. The same matrix if undirected"""
+        if not self.directed:
+            return self._reach_graph
+        return self._reach_graph.T.tocsr()
+
     @staticmethod
     def _start_costs(starts: pd.Series):
         """Groups, node ids and costs of starts, indexed by node ids or by
@@ -859,6 +868,7 @@ class PandasGraph:
         starts: pd.Series,
         limit: bool | float = False,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ) -> pd.Series:
         """Lowest cost of every node reached from several starts.
 
@@ -874,6 +884,9 @@ class PandasGraph:
                 cost included
             chunk_size : number of groups computed at once, by default as
                 many as fit in 256 MiB
+            reverse : if True, the cost of a node is from the node to the
+                starts, such as the time to the nearest equipment on a
+                directed graph. The same as False on an undirected graph
 
         Returns:
             Series "cost" indexed by node ids, or by (group, node) ids, ordered
@@ -889,7 +902,7 @@ class PandasGraph:
 
         # one virtual source per group, with an arc to each of its starts
         codes, internal, costs = self._lowest_per_node(codes, internal, costs)
-        graph = self._reach_graph
+        graph = self._reach_graph_reversed if reverse else self._reach_graph
         n = graph.shape[0]
         n_groups = int(codes[-1]) + 1
         size = self._chunk_size(chunk_size, 8)
@@ -940,6 +953,7 @@ class PandasGraph:
         starts: pd.Index | np.ndarray | list,
         limit: bool | float,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ) -> "ReachTable":
         """Costs from each start to the nodes it reaches within limit, to be
         combined many times with start costs by ReachTable.combine.
@@ -949,8 +963,62 @@ class PandasGraph:
             limit : maximum cost stored, False for no limit
             chunk_size : number of starts computed at once, by default as
                 many as fit in 256 MiB
+            reverse : if True, costs from each node to the starts, as in reach
         """
-        return ReachTable(self, starts, limit, chunk_size)
+        return ReachTable(self, starts, limit, chunk_size, reverse)
+
+    def reach_k(
+        self,
+        starts: pd.Series,
+        k: int = 1,
+        limit: bool | float = False,
+        reverse: bool = False,
+        engine: str = "scipy",
+        precompute: bool | float | None = None,
+        memory: float | int = 0.1,
+        chunk_size: int | None = None,
+    ) -> pd.DataFrame:
+        """The k nearest starts of every node, and their costs, as pandana
+        nearest_pois: the 3 nearest pharmacies, the nearest school of each type...
+
+        A node's cost to a start is the start's cost plus the distance from
+        the start to the node, or from the node to the start if reverse.
+
+        Arguments:
+            starts : Series of start costs (finite, >= 0), indexed by node
+                ids, or by (group, node) ids for the nearest starts of each
+                group. A start repeated in a group keeps its lowest cost
+            k : number of nearest starts of each node
+            limit : False for no limit, or the maximum cost, start cost
+                included
+            reverse : if True, costs from each node to the starts, such as
+                the time to the nearest equipments on a directed graph
+            engine : "scipy" (one Dijkstra per group for k = 1, per start
+                for k > 1) or "pandana" (optional dependency, AGPL-3.0: needs
+                a finite limit and start costs of 0, truncates each arc
+                weight to 0.001)
+            precompute, memory : pandana only, as in aggregate
+            chunk_size : scipy with k > 1 only, number of starts computed at
+                once, by default as many as fit in 256 MiB
+
+        Returns:
+            DataFrame indexed by [group,] node and rank (1 for the nearest),
+            with columns start (node id of the start) and cost, ordered by
+            group, in order of first appearance, node id and rank. Ties are
+            ranked by start id. A node with fewer than k starts within limit
+            has fewer rows, a node without any has none.
+        """
+        return _reach_k(
+            self,
+            starts,
+            k=k,
+            limit=limit,
+            reverse=reverse,
+            engine=engine,
+            precompute=precompute,
+            memory=memory,
+            chunk_size=chunk_size,
+        )
 
     # ----------------------------------------------------------------------------------
     # Aggregate: values within a distance of every node
@@ -1028,6 +1096,7 @@ class ReachTable:
         graph : the PandasGraph
         starts : pd.Index of start node ids
         limit : maximum cost stored, inf without limit
+        reverse : if True, costs are from each node to its start
         offsets : int64 array, the nodes reached from starts[i] are
             nodes[offsets[i]:offsets[i + 1]]
         nodes : internal indices of the reached nodes, int32 below 2**31 nodes
@@ -1040,9 +1109,11 @@ class ReachTable:
         starts: pd.Index | np.ndarray | list,
         limit: bool | float,
         chunk_size: int | None = None,
+        reverse: bool = False,
     ):
         self.graph = graph
         self.limit = graph._limit(limit)
+        self.reverse = bool(reverse)
         ids = pd.unique(np.asarray(starts))
         if len(ids) == 0:
             # an empty list gives float ids
@@ -1055,10 +1126,16 @@ class ReachTable:
         size = graph._chunk_size(chunk_size, 8)
         real = graph._real_nodes()
 
+        search = graph._reach_graph_reversed if reverse else graph._reach_graph
         counts, nodes, costs = [], [], []
         for first in range(0, len(internal), size):
-            dist = graph._dijkstra(
-                internal[first : first + size], self.limit, predecessors=False
+            dist = np.atleast_2d(
+                sc.dijkstra(
+                    search,
+                    directed=True,
+                    indices=internal[first : first + size],
+                    limit=self.limit,
+                )
             )
             reached = np.isfinite(dist)
             if real is not None:

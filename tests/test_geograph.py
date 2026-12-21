@@ -437,6 +437,39 @@ class TestPointReachTable:
         assert "10 points" in repr(table)
 
 
+class TestReachPointsReverse:
+    """One-way chain 0 -> 1 -> 2 -> 3, times 10, 20, 30"""
+
+    @pytest.fixture
+    def one_way(self):
+        lines = _chain_lines(t=[10.0, 20.0, 30.0])
+        return GeoPandasGraph.from_lines(lines, weights="t", directed=True)
+
+    def test_reach_points(self, one_way):
+        stops = gpd.GeoSeries([Point(300, 0)], crs=CRS)
+        res = one_way.reach_points(stops, reverse=True)
+        assert dict(zip(res["node"], res["cost"], strict=True)) == {
+            0: 60.0,
+            1: 50.0,
+            2: 30.0,
+            3: 0.0,
+        }
+        assert one_way.reach_points(stops)["node"].tolist() == [3]
+
+    def test_points_reach_table(self, one_way):
+        stops = gpd.GeoSeries(
+            [Point(300, 0), Point(100, 0)], index=["s3", "s1"], crs=CRS
+        )
+        table = one_way.points_reach_table(stops, 100, reverse=True)
+        res = table.combine(["s3", "s1"], [0.0, 5.0], limit=100)
+        expected = one_way.reach_points(stops, [0.0, 5.0], limit=100, reverse=True)
+        # 0 reaches s1 (at node 1) in 10 + 5, 2 reaches only s3 in 30
+        assert res.to_dict() == {0: 15.0, 1: 5.0, 2: 30.0, 3: 0.0}
+        assert res.to_dict() == dict(
+            zip(expected["node"], expected["cost"], strict=True)
+        )
+
+
 # -------------------------------------------------------------------------------------
 # Aggregate from points
 
