@@ -43,6 +43,8 @@ class _Starts:
         self.internal = internal[keep].astype(np.int64)
         self.costs = costs[keep].astype(np.float64)
         self.ids = graph.to_external(self.internal)
+        # sorting by rank is sorting by start id, without comparing ids
+        self.id_rank = graph._id_rank[self.internal]
 
     def __len__(self) -> int:
         return len(self.codes)
@@ -60,7 +62,7 @@ class _Starts:
 def _keep_k(code, node, start, cost, ids, k, n):
     """The k lowest costs of each (code, node), ties broken by start id.
 
-    start are rows in the starts, ids their node ids"""
+    start are rows in the starts, ids the rank of their node ids"""
     key = code * n + node
     order = np.lexsort((ids[start], cost, key))
     key, code, node, start, cost = (
@@ -121,7 +123,7 @@ def _scipy_k(graph, search, starts, k, limit, chunk_size):
     size = graph._chunk_size(chunk_size, 32)
     # ties are broken by start id, a start row of -1 (none) comes last
     id_rank = np.empty(len(starts) + 1, dtype=np.int64)
-    id_rank[np.argsort(starts.ids, kind="stable")] = np.arange(len(starts))
+    id_rank[np.argsort(starts.id_rank, kind="stable")] = np.arange(len(starts))
     id_rank[-1] = len(starts)
     codes, nodes, rows_out, costs = [], [], [], []
     for code, group in starts.groups():
@@ -242,17 +244,17 @@ def reach_k(
     if real is not None:
         keep = real[node]
         code, node, row, cost = code[keep], node[keep], row[keep], cost[keep]
-    code, node, row, cost, rank = _keep_k(code, node, row, cost, starts.ids, k, n)
+    code, node, row, cost, rank = _keep_k(code, node, row, cost, starts.id_rank, k, n)
 
-    node_ids = graph.to_external(node) if len(node) else empty_i
-    order = np.lexsort((rank, node_ids, code))
-    code, node_ids, row, cost, rank = (
+    order = np.lexsort((rank, graph._id_rank[node], code))
+    code, node, row, cost, rank = (
         code[order],
-        node_ids[order],
+        node[order],
         row[order],
         cost[order],
         rank[order],
     )
+    node_ids = graph.to_external(node)
     node_name = starts.names[-1]
     arrays = [node_ids, rank + 1]
     names = [node_name, "rank"]

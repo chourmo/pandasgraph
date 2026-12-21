@@ -185,9 +185,9 @@ def test_multigraph_uses_cheapest_arc_and_hides_dummy_nodes():
     assert res.index.tolist() == [0, 1, 2]
     # undirected: 2 reaches 1
     assert res.to_dict() == {0: 1.0, 1: 11.0, 2: 11.0}
-    dummy = int(g._multinodes.index.min())
+    # dummy nodes have no id: the next id is not a node
     with pytest.raises(ValueError, match="not in graph"):
-        g.aggregate(pd.Series([1.0], index=[dummy]), 1)
+        g.aggregate(pd.Series([1.0], index=[3]), 1)
 
 
 # -------------------------------------------------------------------------------------

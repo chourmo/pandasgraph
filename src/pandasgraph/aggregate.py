@@ -203,11 +203,12 @@ def _scipy_aggregate(
         search = graph._reach_graph
     n = search.shape[0]
     n_cols = values.sums.shape[1]
+    # only the arrays agg needs: each one is columns x distances x nodes
     shape = (n_cols, len(distances), n)
-    sums = np.zeros(shape)
-    counts = np.zeros(shape)
-    mins = np.full(shape, np.nan)
-    maxs = np.full(shape, np.nan)
+    sums = np.zeros(shape) if agg in ("sum", "mean") else None
+    counts = np.zeros(shape) if agg in ("count", "mean") else None
+    mins = np.full(shape, np.nan) if agg == "min" else None
+    maxs = np.full(shape, np.nan) if agg == "max" else None
 
     # a source row is dense (8 bytes per node), then reached pairs need about
     # 24 bytes each
@@ -478,9 +479,8 @@ def aggregate(
     # real nodes ordered by node id
     real = graph._real_nodes()
     keep = np.arange(res.shape[2]) if real is None else np.flatnonzero(real)
+    keep = keep[np.argsort(graph._id_rank[keep], kind="stable")]
     ids = graph.to_external(keep)
-    order = np.argsort(ids, kind="stable")
-    keep, ids = keep[order], ids[order]
     res = res[:, :, keep]
     if agg == "count":
         res = np.rint(res).astype(np.int64)

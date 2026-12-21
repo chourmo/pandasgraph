@@ -306,14 +306,19 @@ class GeoPandasGraph(PandasGraph):
         Missing or empty points are not snapped.
 
         Returns:
-            DataFrame with the index of points, columns node (Int64, NA if
-            no node within max_distance) and distance (NaN if none)
+            DataFrame with the index of points, columns node (Int64 for
+            integer ids, NA if no node within max_distance) and distance
+            (NaN if none)
         """
         geoms = _geoseries(points)
         node, distance = self._snap_internal(geoms, max_distance)
         ok = node >= 0
-        ids = pd.array(self.to_external(node, guard=-1), dtype="Int64")
-        ids[~ok] = pd.NA
+        ids = self.to_external(node, guard=-1)
+        if ids.dtype.kind in "iu":
+            ids = pd.array(ids, dtype="Int64")
+            ids[~ok] = pd.NA
+        else:
+            ids = pd.array(np.where(ok, ids, None))
         return pd.DataFrame(
             {"node": ids, "distance": np.where(ok, distance, np.nan)},
             index=geoms.index,
@@ -564,4 +569,4 @@ class PointReachTable:
         codes, nodes, total = self.table._lowest_costs(
             row[ok], codes, start[ok], cap - snap[ok], limit
         )
-        return PandasGraph._reach_series(codes, group_labels, nodes, total, names)
+        return self.graph._reach_series(codes, group_labels, nodes, total, names)

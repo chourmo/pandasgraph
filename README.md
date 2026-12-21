@@ -16,7 +16,7 @@ The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does 
 
 ## Building a graph
 
-Node ids must be non-negative integers, of any integer dtype (`int64`, `Int64` without missing values, `int64[pyarrow]`...). They do not need to be consecutive. Methods given a node id that is not in the graph raise a `ValueError`.
+Node ids can be integers of any size and sign, or text such as BDTopo identifiers, of any dtype (`int64`, `Int64`, `int64[pyarrow]`, `str`...), but not missing values. They do not need to be consecutive. Memory grows with the number of nodes, not with the largest id. Methods given a node id that is not in the graph raise a `ValueError`. Results sorted by node id need ids of a single type.
 
 The other Series are matched to `sources` by index labels, in any order: they must have the same labels. Arrays and lists are matched by position.
 
@@ -92,7 +92,7 @@ g.shortest_paths(pairs, limit=True)
 
 With a limit, pairs further apart than their maximum distance are dropped. Without a limit, a pair with no path gets an `inf` distance in `shortest_distances`, and is dropped from `shortest_paths`. A pair at distance 0 is kept by both.
 
-Results keep the order of the pairs, one row per pair, duplicated pairs included. `path` is a pyarrow list of node ids (`list<int64>[pyarrow]`), from source to target: `paths["path"].list.len()` gives the number of nodes, `paths.explode("path")` one row per node.
+Results keep the order of the pairs, one row per pair, duplicated pairs included. `path` is a pyarrow list of node ids (`list<int64>[pyarrow]` for integer ids, `list<string>[pyarrow]` for text), from source to target: `paths["path"].list.len()` gives the number of nodes, `paths.explode("path")` one row per node.
 
 Dijkstra computes a row of distances to every node for each source. To bound memory, sources are computed by chunks, as many as fit in 256 MiB by default: `chunk_size` sets the number of sources per chunk, in `shortest_distances`, `shortest_paths` and `isochrones`.
 

@@ -546,8 +546,11 @@ class TestUnknownNodes:
             simple_undirected.to_internal([0, 7])
 
     def test_negative_ids(self):
-        with pytest.raises(ValueError, match="non-negative"):
-            PandasGraph(pd.Series([-1, 0]), pd.Series([0, 1]))
+        g = PandasGraph(pd.Series([-1, 0]), pd.Series([0, 1]))
+        assert g.nodes.tolist() == [-1, 0, 1]
+        assert g._internal_map is None
+        with pytest.raises(ValueError, match=r"not in graph: \[-2\]"):
+            g.to_internal([-2])
 
 
 class TestWeights:
@@ -887,12 +890,12 @@ class TestIndexAlignment:
 
 class TestIdValidation:
     def test_float_ids(self):
-        with pytest.raises(ValueError, match=r"integers, sources has dtype float64"):
-            PandasGraph(pd.Series([0.0, 1.0]), pd.Series([1, 2]))
+        g = PandasGraph(pd.Series([0.5, 1.5]), pd.Series([1.5, 2.5]))
+        assert g.nodes.tolist() == [0.5, 1.5, 2.5]
 
-    def test_text_ids(self):
-        with pytest.raises(ValueError, match="targets has dtype"):
-            PandasGraph(pd.Series([0, 1]), pd.Series(["a", "b"]))
+    def test_missing_float_ids(self):
+        with pytest.raises(ValueError, match="targets has NA"):
+            PandasGraph(pd.Series([0.0, 1.0]), pd.Series([1.0, np.nan]))
 
     def test_missing_ids(self):
         with pytest.raises(ValueError, match="sources has NA"):
@@ -922,8 +925,10 @@ class TestIdValidation:
         assert _chain().to_internal([]).dtype == np.int64
 
     def test_to_internal_floats(self):
-        with pytest.raises(ValueError, match="must be integers"):
-            _chain().to_internal(np.array([1.0]))
+        # integer values match the integer ids, others are not nodes
+        assert _chain().to_internal(np.array([1.0])).tolist() == [1]
+        with pytest.raises(ValueError, match="not in graph"):
+            _chain().to_internal(np.array([1.5]))
 
 
 class TestLimitValidation:
