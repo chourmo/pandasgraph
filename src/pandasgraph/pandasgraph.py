@@ -65,7 +65,8 @@ class PandasGraph:
             - sources : pd.Series of integers, as node id values
             - targets : pd.Series of integers, as node id values
             - forward, backward : Optional Series of boolean values to indicate if the arc is forward or backward, if either is None, the graph is undirected
-            - weights, reverse_weights : Optional Series of numerical values for forward and backward arcs, if either is None, the graph is unweighted
+            - weights : Optional Series of numerical values for forward arcs, if None, the graph is unweighted and every arc costs 1
+            - reverse_weights : Optional Series of numerical values for backward arcs, if None, backward arcs cost their weights
         """
 
         # test identical length of 4 Series
@@ -79,9 +80,22 @@ class PandasGraph:
             raise ValueError("Sources and backward Series must have same length")
         if reverse_weights is not None and len(sources) != len(reverse_weights):
             raise ValueError("Sources and reverse_weights Series must have same length")
+        if reverse_weights is not None and weights is None:
+            raise ValueError("reverse_weights needs weights")
+        # the internal map is indexed by node ids: a negative id would wrap
+        # around to the last nodes
+        if (sources < 0).any() or (targets < 0).any():
+            raise ValueError("Node ids must be non-negative integers")
 
         self.weighted = weights is not None
         self.directed = forward is not None and backward is not None
+
+        # unweighted: every arc costs 1, so that the dummy arcs of a multigraph
+        # can cost 0
+        if weights is None:
+            weights = pd.Series(1.0, index=sources.index)
+        if reverse_weights is None:
+            reverse_weights = weights
 
         # duplicated by direction if directed
         _s, _t, _w = self._expand_bidi(
@@ -97,11 +111,10 @@ class PandasGraph:
 
         self._external_map = self._external_map(_s, _t)
         self._internal_map = self._internal_map(self._external_map)
-        data = None if weights is None else _w
 
         rows = self.to_internal(_s)
         cols = self.to_internal(_t)
-        data = np.ones(len(rows), np.uint32) if weights is None else _w.to_numpy()
+        data = _w.to_numpy(dtype=np.float64)
 
         s = max(rows.max(), cols.max()) + 1
         self.G = ss.csr_array((data, (rows, cols)), shape=(s, s))
@@ -182,22 +195,38 @@ class PandasGraph:
         return arr
 
     @staticmethod
-    def _map_ids(ids, mapper):
-        if ids is None:
-            return ids
-
+    def _as_array(ids) -> np.ndarray:
         if isinstance(ids, np.ndarray):
-            return np.take(mapper, ids)
+            return ids
         if isinstance(ids, list):
-            return np.take(mapper, np.array(ids))
+            return np.array(ids)
         if isinstance(ids, pd.Series):
-            return np.take(mapper, ids.to_numpy())
+            return ids.to_numpy()
 
         raise ValueError("ids must be a list, a Series or an array")
 
+    @classmethod
+    def _map_ids(cls, ids, mapper):
+        if ids is None:
+            return ids
+        return np.take(mapper, cls._as_array(ids))
+
     def to_internal(self, ids: pd.Series | np.ndarray | list | None) -> np.ndarray:
-        """Convert ids to np.array of internal indices."""
-        return self._map_ids(ids, self._internal_map)
+        """Convert node ids to np.array of internal indices.
+
+        Raise a ValueError if an id is not a node of the graph."""
+        if ids is None:
+            return ids
+
+        arr = self._as_array(ids)
+        # ids out of the internal map, or mapped to -1, are not in the graph
+        known = (arr >= 0) & (arr < len(self._internal_map))
+        known[known] = self._internal_map[arr[known]] >= 0
+        if not known.all():
+            unknown = pd.unique(arr[~known])[:5]
+            raise ValueError(f"Nodes not in graph: {unknown.tolist()}")
+
+        return np.take(self._internal_map, arr)
 
     def to_external(
         self, ids: pd.Series | np.ndarray | list | None, guard=None
@@ -468,17 +497,43 @@ class PandasGraph:
             return results.apply(lambda x: x[x != -9999])
 
     @staticmethod
-    def _limit(limit: bool | float, pairs: pd.DataFrame) -> float:
-        if isinstance(limit, bool):
-            return pairs.max() if limit else np.inf
-        if isinstance(limit, (int, float)):
-            return limit
-        raise ValueError("limit must be an int or a bool")
+    def _limit(limit: bool | float) -> float:
+        """Maximum distance of a limit that is False (no limit) or a number"""
+        if limit is False:
+            return np.inf
+        if isinstance(limit, (int, float, np.integer, np.floating)) and not isinstance(
+            limit, bool
+        ):
+            return float(limit)
+        raise ValueError("limit must be False, True or a number")
+
+    @staticmethod
+    def _filter_limit(df: pd.DataFrame, limit: float, per_pair: bool) -> pd.DataFrame:
+        """Drop the pairs further apart than their limit.
+
+        If per_pair, each pair's base_distance is its own limit, otherwise
+        limit is the same for every pair."""
+        if per_pair:
+            return df.loc[df.distance <= df.base_distance]
+        if np.isfinite(limit):
+            return df.loc[df.distance <= limit]
+        return df
+
+    @staticmethod
+    def _limit_bins(pairs: pd.Series) -> pd.DataFrame:
+        """Pairs as a _values column, and a _bin column grouping the sources
+        with similar maximum distances, so that dijkstra stops early for the
+        sources with a small maximum"""
+        res = pairs.to_frame("_values")
+        bins = pd.cut(pairs.groupby("source", sort=False).max(), 25)
+        res["_bin"] = bins.reindex(index=res.index, level=0)
+        return res
 
     def _base_shortest_paths(
         self,
-        pairs: pd.DataFrame,
-        limit: bool | float = False,
+        pairs: pd.Series,
+        limit: float = np.inf,
+        per_pair: bool = False,
     ) -> pd.DataFrame:
         # convert start and targets to inner nodes indices
         source, target, index, mask = self._st_from_pairs(pairs)
@@ -488,7 +543,7 @@ class PandasGraph:
             self.G,
             directed=self.directed,
             indices=source,
-            limit=self._limit(limit, pairs),
+            limit=limit,
             return_predecessors=True,
         )
 
@@ -496,8 +551,9 @@ class PandasGraph:
         path_df = self._paths(target, _path)
         df = pd.DataFrame({"distance": dist_df, "path": path_df})
 
+        # mask drops the padding rows: a distance of 0 is a valid result
         df = df.set_index(index)
-        df = df.loc[(mask) & (df.distance != 0) & (df.distance != np.inf)]
+        df = df.loc[(mask) & (df.distance != np.inf)]
 
         df = pd.merge(
             df,
@@ -507,9 +563,7 @@ class PandasGraph:
             how="left",
         )
 
-        if isinstance(limit, bool) and not limit:
-            return df
-        return df.loc[df.distance <= df.base_distance]
+        return self._filter_limit(df, limit, per_pair)
 
     def shortest_paths(
         self,
@@ -520,36 +574,32 @@ class PandasGraph:
 
         Arguments:
             pairs : Series with MultiIndex sources and target node pairs, value is a distance
-            limit : if False, return pairs for any distance
+            limit : False for no limit, a number for the same maximum distance
+                for every pair, True to use each pair's value as its maximum
 
         Returns:
-            DataFrame with same index, with two columns : distance and list of nodes as path"""
+            DataFrame with same index, with columns distance, path as an array
+            of nodes and base_distance as the pair's value. Pairs without a
+            path, or further apart than their limit, are dropped"""
 
-        if (isinstance(limit, bool) and not limit) or (
-            not isinstance(limit, bool) and isinstance(limit, (float, int))
-        ):
-            return self._base_shortest_paths(pairs, limit)
+        if not (isinstance(limit, bool) and limit):
+            return self._base_shortest_paths(pairs, self._limit(limit))
 
-        # create bins of limits to accelerate dijsktra
-
-        res = pairs.to_frame("_values")
-        bin = pd.cut(pairs.groupby("source", sort=False).max(), 25)
-        res["_bin"] = bin.reindex(index=res.index, level=0)
-
-        results = []
-
-        for name, group in res.groupby("_bin", sort=False):
-            results.append(
-                self._base_shortest_paths(group["_values"], limit=name.right)
+        res = self._limit_bins(pairs)
+        results = [
+            self._base_shortest_paths(
+                group["_values"], limit=name.right, per_pair=True
             )
-
+            for name, group in res.groupby("_bin", sort=False)
+        ]
         return pd.concat(results)
 
     def _base_shortest_distances(
         self,
-        pairs: pd.DataFrame,
-        limit: bool | float = False,
-    ) -> pd.Series:
+        pairs: pd.Series,
+        limit: float = np.inf,
+        per_pair: bool = False,
+    ) -> pd.DataFrame:
 
         # convert start and targets to inner nodes indices
         source, target, index, mask = self._st_from_pairs(pairs)
@@ -558,7 +608,7 @@ class PandasGraph:
             self.G,
             directed=self.directed,
             indices=source,
-            limit=self._limit(limit, pairs),
+            limit=limit,
             return_predecessors=False,
         )
 
@@ -574,42 +624,35 @@ class PandasGraph:
             how="left",
         )
 
-        if isinstance(limit, bool) and not limit:
-            return df
-        return df.loc[df.distance <= df.base_distance]
+        return self._filter_limit(df, limit, per_pair)
 
     def shortest_distances(
         self,
-        pairs: pd.DataFrame,
+        pairs: pd.Series,
         limit: bool | float = False,
-    ) -> pd.Series:
-        """Return a Series of distance values between pairs of start and end nodes
+    ) -> pd.DataFrame:
+        """Return a DataFrame of distances between pairs of start and end nodes
 
         Arguments:
             pairs : Series with MultiIndex sources and target node pairs, value is a distance
-            limit : if False, return pairs for any distance
+            limit : False for no limit, a number for the same maximum distance
+                for every pair, True to use each pair's value as its maximum
 
         Returns:
-            Series with same index and distance values"""
+            DataFrame with same index, with columns distance and base_distance
+            as the pair's value. Without limit, pairs without a path have an
+            inf distance; with a limit, pairs further apart are dropped"""
 
-        if (isinstance(limit, bool) and not limit) or (
-            not isinstance(limit, bool) and isinstance(limit, (float, int))
-        ):
-            return self._base_shortest_distances(pairs, limit)
+        if not (isinstance(limit, bool) and limit):
+            return self._base_shortest_distances(pairs, self._limit(limit))
 
-        # create bins of limits to acceelerate dijsktra
-
-        res = pairs.to_frame("_values")
-        bin = pd.cut(pairs.groupby("source", sort=False).max(), 25)
-        res["_bin"] = bin.reindex(index=res.index, level=0)
-
-        results = []
-
-        for name, group in res.groupby("_bin", sort=False):
-            results.append(
-                self._base_shortest_distances(group["_values"], limit=name.right)
+        res = self._limit_bins(pairs)
+        results = [
+            self._base_shortest_distances(
+                group["_values"], limit=name.right, per_pair=True
             )
-
+            for name, group in res.groupby("_bin", sort=False)
+        ]
         return pd.concat(results)
 
     def _base_isochrones(
@@ -659,17 +702,12 @@ class PandasGraph:
             Series of distances with a source / target MultiIndex of node ids,
             each start included at distance 0
         """
-        ids = starts.index.to_numpy()
-        unknown = (ids < 0) | (ids >= len(self._internal_map))
-        unknown[~unknown] = self.to_internal(ids[~unknown]) < 0
-        if unknown.any():
-            raise ValueError(
-                f"Start nodes not in graph: {list(starts.index[unknown][:5])}"
-            )
+        # raise before computing if a start is not in the graph
+        self.to_internal(starts.index.to_numpy())
 
         if not (isinstance(limit, bool) and limit):
             return self._base_isochrones(
-                starts, self._limit(limit, starts), per_start=False
+                starts, self._limit(limit), per_start=False
             )
 
         # limit=True: group starts with similar maximum distances, so that
