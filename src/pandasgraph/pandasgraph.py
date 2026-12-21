@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import scipy.sparse as ss
 import scipy.sparse.csgraph as sc
 
@@ -380,85 +381,109 @@ class PandasGraph:
     # ----------------------------------------------------------------------------------
     # Dijkstra
 
-    def _st_from_pairs(self, pairs: pd.Series):
-        """Map pairs to internal indices, the first index level is the
-        source, the second the target
+    # memory used at once by the results of dijkstra: one row of distances, and
+    # of predecessors for paths, per source of a chunk
+    _CHUNK_BYTES = 256 * 2**20
 
-        Returns a tuple of:
-            a numpy array of internal source indices, one per source
-            a 2D numpy array of internal target indices, one row per source,
-                padded to the largest number of targets
-            a MultiIndex of the padded source / target pairs
-            a boolean mask of the rows that are not padding
+    def _chunk_size(self, chunk_size: int | None, row_bytes: int) -> int:
+        """Number of sources computed at once: chunk_size, or as many as fit
+        in _CHUNK_BYTES with row_bytes per node of a source's row"""
+        if chunk_size is None:
+            return max(1, self._CHUNK_BYTES // (self.G.shape[0] * row_bytes))
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be at least 1")
+        return int(chunk_size)
 
+    def _pair_chunks(self, pairs: pd.Series, chunk_size: int):
+        """Split pairs by chunks of their sources, without padding: the first
+        index level is the source, the second the target.
+
+        Yields, for each chunk, a tuple of:
+            the internal indices of the chunk's sources
+            the positions of the chunk's pairs in pairs
+            the row of each pair's source in the chunk
+            the internal index of each pair's target
         """
-        grped = pd.Series(
-            pairs.index.get_level_values(1).to_numpy(),
-            index=pairs.index.get_level_values(0).to_numpy(),
-        ).groupby(level=0, sort=False)
-        groups = [(key, group.to_numpy()) for key, group in grped]
-        keys = np.array([key for key, _ in groups], dtype=np.int64)
-        source_size = np.array([len(group) for _, group in groups])
-        max_cols = int(source_size.max())
-        n_sources = len(groups)
+        if len(pairs) == 0:
+            return
 
-        source = self.to_internal(keys)
+        codes, sources = pd.factorize(pairs.index.get_level_values(0).to_numpy())
+        sources = self.to_internal(np.asarray(sources))
+        targets = self.to_internal(pairs.index.get_level_values(1).to_numpy())
 
-        # create a mask of rows to keep before padding
-        tiled = np.tile(np.arange(max_cols), (n_sources, 1))
-        mask = (tiled < source_size.reshape((-1, 1))).flatten()
+        # pairs ordered by source: a chunk of sources is a slice of order
+        order = np.argsort(codes, kind="stable")
+        starts = np.arange(0, len(sources), chunk_size)
+        bounds = np.searchsorted(codes[order], np.r_[starts, len(sources)])
 
-        # padded with the source itself, padding rows are dropped by mask
-        arr = np.repeat(keys[:, np.newaxis], max_cols, axis=1)
-        flat_targets = np.concatenate([group for _, group in groups])
-        rows = np.repeat(np.arange(n_sources), source_size)
-        cols = np.concatenate([np.arange(s) for s in source_size])
-        arr[rows, cols] = flat_targets
+        for k, start in enumerate(starts):
+            pos = order[bounds[k] : bounds[k + 1]]
+            yield (
+                sources[start : start + chunk_size],
+                pos,
+                codes[pos] - start,
+                targets[pos],
+            )
 
-        idx = pd.MultiIndex.from_arrays(
-            [np.repeat(keys, max_cols), arr.flatten()],
-            names=pairs.index.names,
+    def _dijkstra(self, sources: np.ndarray, limit: float, predecessors: bool):
+        """Distances, and predecessors if asked, from sources: one row each"""
+        res = sc.dijkstra(
+            self.G,
+            directed=self.directed,
+            indices=sources,
+            limit=limit,
+            return_predecessors=predecessors,
         )
-        return source, self.to_internal(arr), idx, mask
+        if predecessors:
+            return np.atleast_2d(res[0]), np.atleast_2d(res[1])
+        return np.atleast_2d(res)
 
     @staticmethod
-    def _distances(targets: np.ndarray, dist: np.ndarray) -> pd.Series:
-        """Create distances Series"""
-        return pd.Series(np.take_along_axis(dist, targets, axis=1).flatten())
+    def _walk_paths(
+        predecessors: np.ndarray, rows: np.ndarray, targets: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Paths from the sources of rows to targets, from the predecessors.
 
-    def _paths(self, targets: np.ndarray, predecessors: np.ndarray) -> pd.Series:
-        """Return a Series of paths, arrays of node ids from source to
-        target, one per padded pair"""
+        Only the paths not finished yet are walked back at each step: the work
+        is the total number of nodes of the paths.
 
-        # res is a list of one dimensional arrays, one for each source/target pair
-        res = [targets.flatten().reshape(-1, 1)]
-        pairs = targets.copy()
-
+        Returns the internal indices of the nodes of all paths, each path from
+        its source to its target, and the number of nodes of each path.
+        """
+        n = len(targets)
+        # pair ids and steps fit in int32 below 2**31 pairs
+        id_type = np.int32 if n < 2**31 else np.int64
+        active, current = np.arange(n, dtype=id_type), targets
+        pair_ids, nodes = [active], [current]
         while True:
-            # Protect against -9999 sentinel (scipy "no predecessor") before indexing
-            mask = pairs == -9999
-            safe_pairs = np.where(mask, 0, pairs)
-            pairs = np.take_along_axis(predecessors, safe_pairs, axis=1)
-            pairs = np.where(mask, -9999, pairs)
-            if np.all(pairs == -9999):
+            previous = predecessors[rows[active], current]
+            # scipy marks the source, and nodes out of reach, with -9999
+            walking = previous >= 0
+            active, current = active[walking], previous[walking]
+            if active.size == 0:
                 break
-            res.append(pairs.flatten().reshape(-1, 1))
+            pair_ids.append(active)
+            nodes.append(current)
 
-        # group results and reverse order
-        res = np.flip(np.concatenate(res, axis=1), axis=1)
+        # steps run from target to source: place each node from the end
+        step = np.repeat(np.arange(len(nodes), dtype=id_type), [len(a) for a in nodes])
+        pair_id = np.concatenate(pair_ids)
+        node = np.concatenate(nodes)
+        counts = np.bincount(pair_id, minlength=n)
+        starts = np.cumsum(counts) - counts
+        flat = np.empty(len(node), dtype=node.dtype)
+        flat[starts[pair_id] + counts[pair_id] - 1 - step] = node
+        return flat, counts
 
-        # map to external node values
-        res = self.to_external(res, guard=-9999)
-
-        results = pd.Series(list(res[...]))
-
-        # remove out of bound nodes
-
-        if self.multigraph:
-            min_id = self._multinodes.index.min()
-            return results.apply(lambda x: x[(x != -9999) & (x < min_id)])
-        else:
-            return results.apply(lambda x: x[x != -9999])
+    @staticmethod
+    def _list_array(values: np.ndarray, counts: np.ndarray) -> pa.Array:
+        """A pyarrow list array of values, split in lists of counts items"""
+        offsets = np.zeros(len(counts) + 1, dtype=np.int64)
+        np.cumsum(counts, out=offsets[1:])
+        values = pa.array(values, type=pa.int64())
+        if offsets[-1] < 2**31:
+            return pa.ListArray.from_arrays(offsets.astype(np.int32), values)
+        return pa.LargeListArray.from_arrays(offsets, values)
 
     @staticmethod
     def _limit(limit: bool | float) -> float:
@@ -499,61 +524,93 @@ class PandasGraph:
         pairs: pd.Series,
         limit: float = np.inf,
         per_pair: bool = False,
+        chunk_size: int | None = None,
     ) -> pd.DataFrame:
-        # convert start and targets to inner nodes indices
-        source, target, index, mask = self._st_from_pairs(pairs)
+        values = pairs.to_numpy()
+        # distances and predecessors: 8 + 4 bytes per node of a source's row
+        size = self._chunk_size(chunk_size, 12)
+        min_dummy = self._multinodes.index.min() if self.multigraph else None
 
-        # no limit is np.inf
-        _dist, _path = sc.dijkstra(
-            self.G,
-            directed=self.directed,
-            indices=source,
-            limit=limit,
-            return_predecessors=True,
+        positions, distances, nodes, counts = [], [], [], []
+        for sources, pos, rows, targets in self._pair_chunks(pairs, size):
+            dist, pred = self._dijkstra(sources, limit, predecessors=True)
+            d = dist[rows, targets]
+
+            # walk back only the pairs that are kept
+            keep = np.isfinite(d)
+            if per_pair:
+                keep &= d <= values[pos]
+            pos, rows, targets, d = pos[keep], rows[keep], targets[keep], d[keep]
+
+            path, count = self._walk_paths(pred, rows, targets)
+            path = self.to_external(path)
+            if self.multigraph:
+                # drop the dummy nodes of parallel edges
+                pair_id = np.repeat(np.arange(len(count)), count)
+                real = path < min_dummy
+                path = path[real]
+                count = np.bincount(pair_id[real], minlength=len(count))
+
+            positions.append(pos)
+            distances.append(d)
+            nodes.append(path)
+            counts.append(count)
+            # free the chunk's matrices before computing the next ones
+            del dist, pred
+
+        pos = np.concatenate(positions) if positions else np.zeros(0, np.int64)
+        order = np.argsort(pos, kind="stable")
+        pos = pos[order]
+        paths = self._list_array(
+            np.concatenate(nodes) if nodes else np.zeros(0, np.int64),
+            np.concatenate(counts) if counts else np.zeros(0, np.int64),
+        ).take(pa.array(order))
+
+        index = pairs.index[pos]
+        return pd.DataFrame(
+            {
+                "distance": np.concatenate(distances)[order] if distances else [],
+                "path": pd.Series(pd.arrays.ArrowExtensionArray(paths), index=index),
+                "base_distance": values[pos],
+            },
+            index=index,
         )
-
-        dist_df = self._distances(target, _dist)
-        path_df = self._paths(target, _path)
-        df = pd.DataFrame({"distance": dist_df, "path": path_df})
-
-        # mask drops the padding rows: a distance of 0 is a valid result
-        df = df.set_index(index)
-        df = df.loc[(mask) & (df.distance != np.inf)]
-
-        df = pd.merge(
-            df,
-            pairs.to_frame("base_distance"),
-            left_index=True,
-            right_index=True,
-            how="left",
-        )
-
-        return self._filter_limit(df, limit, per_pair)
 
     def shortest_paths(
         self,
         pairs: pd.Series,
         limit: bool | float = False,
+        chunk_size: int | None = None,
     ) -> pd.DataFrame:
         """Return a DataFrame of distances and paths between pairs of nodes
 
         Arguments:
-            pairs : Series with a source / target MultiIndex of node ids,
-                values are distances
+            pairs : Series with a MultiIndex of node ids, sources on the first
+                level and targets on the second, values are distances
             limit : False for no limit, a number for the same maximum distance
                 for every pair, True to use each pair's value as its maximum
+            chunk_size : number of sources computed at once, by default as
+                many as fit in 256 MiB
 
         Returns:
-            DataFrame with same index, with columns distance, path as an array
-            of nodes and base_distance as the pair's value. Pairs without a
+            DataFrame with the index of the pairs kept, in their order, with
+            columns distance, path as a pyarrow list of node ids from source to
+            target, and base_distance as the pair's value. Pairs without a
             path, or further apart than their limit, are dropped"""
 
         if not (isinstance(limit, bool) and limit):
-            return self._base_shortest_paths(pairs, self._limit(limit))
+            return self._base_shortest_paths(
+                pairs, self._limit(limit), chunk_size=chunk_size
+            )
 
         res = self._limit_bins(pairs)
         results = [
-            self._base_shortest_paths(group["_values"], limit=name.right, per_pair=True)
+            self._base_shortest_paths(
+                group["_values"],
+                limit=name.right,
+                per_pair=True,
+                chunk_size=chunk_size,
+            )
             for name, group in res.groupby("_bin", sort=False)
         ]
         return pd.concat(results)
@@ -563,65 +620,68 @@ class PandasGraph:
         pairs: pd.Series,
         limit: float = np.inf,
         per_pair: bool = False,
+        chunk_size: int | None = None,
     ) -> pd.DataFrame:
+        # distances: 8 bytes per node of a source's row
+        size = self._chunk_size(chunk_size, 8)
+        distance = np.full(len(pairs), np.inf)
+        for sources, pos, rows, targets in self._pair_chunks(pairs, size):
+            dist = self._dijkstra(sources, limit, predecessors=False)
+            distance[pos] = dist[rows, targets]
+            # free the chunk's matrix before computing the next one
+            del dist
 
-        # convert start and targets to inner nodes indices
-        source, target, index, mask = self._st_from_pairs(pairs)
-
-        _dist = sc.dijkstra(
-            self.G,
-            directed=self.directed,
-            indices=source,
-            limit=limit,
-            return_predecessors=False,
+        df = pd.DataFrame(
+            {"distance": distance, "base_distance": pairs.to_numpy()},
+            index=pairs.index,
         )
-
-        dist_df = self._distances(target, _dist)
-        df = pd.Series(dist_df).to_frame("distance")
-        df.index = index
-        df = df.loc[mask]
-        df = pd.merge(
-            df,
-            pairs.to_frame("base_distance"),
-            left_index=True,
-            right_index=True,
-            how="left",
-        )
-
         return self._filter_limit(df, limit, per_pair)
 
     def shortest_distances(
         self,
         pairs: pd.Series,
         limit: bool | float = False,
+        chunk_size: int | None = None,
     ) -> pd.DataFrame:
         """Return a DataFrame of distances between pairs of start and end nodes
 
         Arguments:
-            pairs : Series with a source / target MultiIndex of node ids,
-                values are distances
+            pairs : Series with a MultiIndex of node ids, sources on the first
+                level and targets on the second, values are distances
             limit : False for no limit, a number for the same maximum distance
                 for every pair, True to use each pair's value as its maximum
+            chunk_size : number of sources computed at once, by default as
+                many as fit in 256 MiB
 
         Returns:
-            DataFrame with same index, with columns distance and base_distance
-            as the pair's value. Without limit, pairs without a path have an
-            inf distance; with a limit, pairs further apart are dropped"""
+            DataFrame with the index of the pairs, in their order, with columns
+            distance and base_distance as the pair's value. Without limit,
+            pairs without a path have an inf distance; with a limit, pairs
+            further apart are dropped"""
 
         if not (isinstance(limit, bool) and limit):
-            return self._base_shortest_distances(pairs, self._limit(limit))
+            return self._base_shortest_distances(
+                pairs, self._limit(limit), chunk_size=chunk_size
+            )
 
         res = self._limit_bins(pairs)
         results = [
             self._base_shortest_distances(
-                group["_values"], limit=name.right, per_pair=True
+                group["_values"],
+                limit=name.right,
+                per_pair=True,
+                chunk_size=chunk_size,
             )
             for name, group in res.groupby("_bin", sort=False)
         ]
         return pd.concat(results)
 
     def _base_isochrones(
-        self, starts: pd.Series, limit: float, per_start: bool
+        self,
+        starts: pd.Series,
+        limit: float,
+        per_start: bool,
+        chunk_size: int | None = None,
     ) -> pd.Series:
         """Distances from starts to the nodes reached within limit.
 
@@ -629,22 +689,29 @@ class PandasGraph:
         """
         start_ids = starts.index.to_numpy()
         internal = self.to_internal(start_ids)
+        maxima = starts.to_numpy()
+        size = self._chunk_size(chunk_size, 8)
 
-        _dist = sc.dijkstra(
-            self.G,
-            directed=self.directed,
-            indices=internal,
-            limit=limit,
-            return_predecessors=False,
-        )
-        _dist = np.atleast_2d(_dist)
-        if per_start:
-            _dist[_dist > starts.to_numpy().reshape(-1, 1)] = np.inf
+        rows, cols, distances = [], [], []
+        for start in range(0, len(internal), size):
+            dist = self._dijkstra(
+                internal[start : start + size], limit, predecessors=False
+            )
+            if per_start:
+                dist[dist > maxima[start : start + size].reshape(-1, 1)] = np.inf
+            r, c = np.nonzero(np.isfinite(dist))
+            rows.append(r + start)
+            cols.append(c)
+            distances.append(dist[r, c])
+            # free the chunk's matrix before computing the next one
+            del dist
 
-        rows, cols = np.nonzero(np.isfinite(_dist))
+        empty = np.zeros(0, np.int64)
+        rows = np.concatenate(rows) if rows else empty
+        cols = np.concatenate(cols) if cols else empty
         targets = self.to_external(cols)
         df = pd.Series(
-            _dist[rows, cols],
+            np.concatenate(distances) if distances else np.zeros(0),
             index=pd.MultiIndex.from_arrays(
                 [start_ids[rows], targets], names=["source", "target"]
             ),
@@ -655,13 +722,20 @@ class PandasGraph:
             df = df.loc[targets < self._multinodes.index.min()]
         return df
 
-    def isochrones(self, starts: pd.Series, limit: bool | float = False) -> pd.Series:
+    def isochrones(
+        self,
+        starts: pd.Series,
+        limit: bool | float = False,
+        chunk_size: int | None = None,
+    ) -> pd.Series:
         """Distances from start nodes to every node they reach.
 
         Arguments:
             starts : Series with start node ids as index, values are maximum distances
             limit : False for no limit, a number for the same maximum distance
                 from every start, True to use each start's value as its maximum
+            chunk_size : number of starts computed at once, by default as
+                many as fit in 256 MiB
 
         Returns:
             Series of distances with a source / target MultiIndex of node ids,
@@ -671,13 +745,17 @@ class PandasGraph:
         self.to_internal(starts.index.to_numpy())
 
         if not (isinstance(limit, bool) and limit):
-            return self._base_isochrones(starts, self._limit(limit), per_start=False)
+            return self._base_isochrones(
+                starts, self._limit(limit), per_start=False, chunk_size=chunk_size
+            )
 
         # limit=True: group starts with similar maximum distances, so that
         # dijkstra stops early for the starts with a small maximum
         bins = pd.cut(starts, min(25, len(starts)))
         results = [
-            self._base_isochrones(group, group.max(), per_start=True)
+            self._base_isochrones(
+                group, group.max(), per_start=True, chunk_size=chunk_size
+            )
             for _, group in starts.groupby(bins, observed=True, sort=False)
         ]
         return pd.concat(results)

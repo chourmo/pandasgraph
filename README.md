@@ -88,6 +88,10 @@ g.shortest_paths(pairs, limit=True)
 
 With a limit, pairs further apart than their maximum distance are dropped. Without a limit, a pair with no path gets an `inf` distance in `shortest_distances`, and is dropped from `shortest_paths`. A pair at distance 0 is kept by both.
 
+Results keep the order of the pairs, one row per pair, duplicated pairs included. `path` is a pyarrow list of node ids (`list<int64>[pyarrow]`), from source to target: `paths["path"].list.len()` gives the number of nodes, `paths.explode("path")` one row per node.
+
+Dijkstra computes a row of distances to every node for each source. To bound memory, sources are computed by chunks, as many as fit in 256 MiB by default: `chunk_size` sets the number of sources per chunk, in `shortest_distances`, `shortest_paths` and `isochrones`.
+
 ## Isochrones
 
 `isochrones` gives the distance from start nodes to every node they reach. Starts are a Series with node ids as index and maximum distances as values; `limit` works as above.
