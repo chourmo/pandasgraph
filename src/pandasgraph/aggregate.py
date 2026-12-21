@@ -364,6 +364,33 @@ def _pandana_network(graph: PandasGraph, direction: str, precompute: float | Non
     return net
 
 
+def pandana_network(
+    graph: PandasGraph,
+    direction: str,
+    precompute: bool | float | None,
+    memory: float | int,
+    distance: float,
+):
+    """The pandana network of a direction, precomputed as asked: None
+    estimates the largest distance, at most distance, that fits in memory"""
+    _import_pandana()
+    if precompute is None:
+        budget = memory_budget(memory)
+        arcs = _pandana_arcs(graph, direction)
+        precompute = precompute_distance(arcs, distance, budget)
+    elif precompute is False:
+        precompute = None
+    elif precompute is True or not (
+        isinstance(precompute, (int, float, np.integer, np.floating))
+        and np.isfinite(precompute)
+        and precompute > 0
+    ):
+        raise ValueError("precompute must be None, False or a positive number")
+    else:
+        precompute = float(precompute)
+    return _pandana_network(graph, direction, precompute)
+
+
 def _pandana_aggregate(
     graph: PandasGraph,
     internal: np.ndarray,
@@ -376,22 +403,8 @@ def _pandana_aggregate(
     memory: float | int,
 ) -> np.ndarray:
     """Array of shape (columns, distances, internal nodes)"""
-    _import_pandana()
     dmax = float(distances.max())
-    if precompute is None:
-        budget = memory_budget(memory)
-        precompute = precompute_distance(_pandana_arcs(graph, direction), dmax, budget)
-    elif precompute is False:
-        precompute = None
-    elif precompute is True or not (
-        isinstance(precompute, (int, float, np.integer, np.floating))
-        and np.isfinite(precompute)
-        and precompute > 0
-    ):
-        raise ValueError("precompute must be None, False or a positive number")
-    else:
-        precompute = float(precompute)
-    net = _pandana_network(graph, direction, precompute)
+    net = pandana_network(graph, direction, precompute, memory, dmax)
 
     n = graph._reach_graph.shape[0]
     data = frame.to_numpy()
