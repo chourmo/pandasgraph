@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+### Performance
+
+- `topology` finds the identical points with a hash table (`pandas.factorize`) instead of sorting them with `numpy.unique(axis=0)`: about 3 times faster on 1.1 million lines, with the same node ids.
+
 ## 1.0.0
 
 pandasgraph 1.0 follows semantic versioning: a 1.x version does not break the API, and a name or argument is deprecated with a `PandasGraphDeprecationWarning` before its removal in the next major version.
