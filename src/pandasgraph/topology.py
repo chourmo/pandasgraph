@@ -127,11 +127,11 @@ def topology(
     # first and last point of each line, on alternate rows
     nodes = first_last_points(gdf, position=False)
 
-    # identical coordinates are the same point
-    points, inverse = np.unique(
-        nodes[["x", "y"]].to_numpy(), axis=0, return_inverse=True
-    )
-    inverse = inverse.reshape(-1)
+    # identical coordinates are the same point: factorize x + iy, a hash
+    # table being much faster than sorting the rows with np.unique(axis=0)
+    xy = nodes[["x", "y"]].to_numpy(dtype="float64")
+    inverse, unique = pd.factorize(xy[:, 0] + 1j * xy[:, 1])
+    points = np.column_stack([unique.real, unique.imag])
 
     # points within tolerance share a node: connected components of the
     # graph of close pairs, so that snapping is transitive
