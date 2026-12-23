@@ -55,6 +55,23 @@ def test_chain_any_direction(flips, branches):
     assert_chains_follow(merged)
 
 
+@pytest.mark.parametrize("n_edges", [2, 3, 4])
+@pytest.mark.parametrize("branch_at_start", [True, False])
+def test_chain_to_dead_end(n_edges, branch_at_start):
+    # a chain from a branch to a dead end is merged, whatever its length and the
+    # direction of its edges
+    nodes = list(range(1, n_edges + 2))
+    branch = nodes[0] if branch_at_start else nodes[-1]
+    for flips in itertools.product([False, True], repeat=n_edges):
+        edges = chain_edges(nodes, flips) + [(branch, 10), (branch, 11)]
+        df = pd.DataFrame(edges, columns=[S, T])
+        merged = merge(df)
+        chain = merged.loc[merged.index < n_edges]
+        assert chain["id"].nunique() == 1 and len(chain) == n_edges, flips
+        assert sorted(chain["pos"]) == list(range(n_edges)), flips
+        assert_chains_follow(merged)
+
+
 def test_long_chain_first_edge():
     df = pd.DataFrame(
         chain_edges([1, 2, 3, 4, 5, 6], [False] * 5)
@@ -87,11 +104,13 @@ def test_no_chain():
     assert (ids["pos"] == 0).all() and (~ids["reversed"].astype(bool)).all()
 
 
-def test_path_without_branch():
+@pytest.mark.parametrize("n_edges", [2, 3])
+def test_path_without_branch(n_edges):
     # an isolated path has no branch to start from: each edge stays alone
-    df = pd.DataFrame(chain_edges([1, 2, 3, 4], [False] * 3), columns=[S, T])
+    nodes = list(range(1, n_edges + 2))
+    df = pd.DataFrame(chain_edges(nodes, [False] * n_edges), columns=[S, T])
     ids = merge_chains(df, S, T)
-    assert ids["id"].nunique() == 3
+    assert ids["id"].nunique() == n_edges
 
 
 # ---------------------------------------------------------- filter_components

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+
+### Fixed
+
+- `merge_chains` merges a chain of two edges from a branch to a dead end (branch, node of degree 2, node of degree 1): each edge stayed alone, while longer chains to a dead end were merged. On the streets of a French region (BD TOPO, R93), 14,614 nodes of degree 2 were left between two edges for this reason.
+
 ## 1.0.1
 
 ### Performance
