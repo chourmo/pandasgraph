@@ -10,7 +10,7 @@ dependencies = [
 name = "pandasgraph"
 # numpy 2.5 and scipy 1.18 need Python 3.12
 requires-python = ">= 3.12"
-version = "1.0.1"
+version = "1.0.2"
 description = "A class and helper functions to create and use a scipy graph from an edge-based pandas dataframe"
 license = "MIT"
 readme = "README.md"
@@ -110,7 +110,7 @@ backend = { name = "pixi-build-python", version = "0.*" }
 
 [tool.pixi.package]
 name = "pandasgraph"
-version = "1.0.1"
+version = "1.0.2"
 
 [tool.pixi.package.host-dependencies]
 hatchling = "==1.26.3"

@@ -81,9 +81,11 @@ class _ChainIds:
 
         pairs, mapper, index = self._index_lids(edges, "_degree", "arcid", "innerid")
 
-        # case 1 : 2 edges mapped to one linear edge
+        # case 1 : 2 edges mapped to one linear edge, from a branch to another
+        # branch or to a dead end. A pair from a dead end to a branch is the same
+        # chain the other way: only the pair starting at the branch is kept
         subset = pairs.loc[
-            (pairs[_s_deg] > 2) & (pairs[_t_deg] > 2),
+            (pairs[_s_deg] > 2) & ((pairs[_t_deg] > 2) | (pairs[_t_deg] == 1)),
             ["arcid_0", "arcid_1"],
         ]
 
