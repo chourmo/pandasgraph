@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `directed_chains` numbers the chains in the order of their first edge (the edge at position 0), as documented: they were numbered by the smallest row of any of their edges, which differs when a chain starts after one of its own edges in the order of the rows.
+
 ## 1.1.0 (2026-12-25)
 
 ### Added

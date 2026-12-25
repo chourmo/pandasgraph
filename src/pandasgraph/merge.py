@@ -128,9 +128,10 @@ def directed_chains(
             break
         # cycles: each one starts at its first edge in the order of df
         heads = _cycle_starts(left, nxt)
-    # chain ids in the order of the first edge of each chain
-    first = pd.Series(np.arange(n)).groupby(chain).min()
-    rank = pd.Series(np.arange(len(first)), index=first.sort_values().index)
+    # chain ids in the order of the first edge of each chain (its edge at
+    # position 0)
+    head = pd.Series(np.flatnonzero(pos == 0), index=chain[pos == 0])
+    rank = pd.Series(np.arange(len(head)), index=head.sort_values().index)
     return pd.DataFrame(
         {"id": rank.reindex(chain).to_numpy(), "pos": pos},
         index=df.index,

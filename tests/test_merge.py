@@ -196,3 +196,14 @@ def test_node_groups():
     assert res.to_dict() == {5: 5, 6: 5, 7: 5, 20: 20, 21: 20}
     with pytest.raises(ValueError, match="length"):
         node_groups([1], [2, 3])
+
+
+def test_directed_chains_numbered_by_first_edge():
+    from pandasgraph import directed_chains
+
+    # chain 3 -> 4 -> 5 starts at row 2 (its second edge is row 0), the edge
+    # 7 -> 8 alone at row 1: the alone edge is the first chain
+    df = pd.DataFrame({"s": [4, 7, 3], "t": [5, 8, 4]})
+    res = directed_chains(df, "s", "t")
+    assert res["id"].tolist() == [1, 0, 1]
+    assert res["pos"].tolist() == [1, 0, 0]
