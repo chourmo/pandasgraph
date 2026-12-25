@@ -15,7 +15,7 @@ from pandasgraph.indicators import (
     is_deadend,
     undirected_degrees,
 )
-from pandasgraph.merge import merge_chains
+from pandasgraph.merge import directed_chains, merge_chains, node_groups
 from pandasgraph.pandasgraph import PandasGraph, ReachTable
 from pandasgraph.topology import first_last_points, topology
 
@@ -47,10 +47,12 @@ __all__ = [
     "PandasGraphDeprecationWarning",
     "ReachTable",
     "components",
+    "directed_chains",
     "filter_components",
     "first_last_points",
     "is_deadend",
     "merge_chains",
+    "node_groups",
     "topology",
     "undirected_degrees",
 ]

@@ -567,16 +567,26 @@ class PandasGraph:
     # Algorithms
     # Connected components
 
-    def components(self) -> pd.Series:
-        """Weakly connected component of each node.
+    def components(self, connection: str = "weak") -> pd.Series:
+        """Connected component of each node.
+
+        Parameters
+        ----------
+        connection : {"weak", "strong"}, default "weak"
+            Weakly connected components (the edges read both ways), or strongly
+            connected components of a directed graph (each node reaches every
+            other node of its component along the edges); both are the same for
+            an undirected graph.
 
         Returns
         -------
         pandas.Series
             Component ids indexed by node id, sorted by node id.
         """
+        if connection not in ("weak", "strong"):
+            raise ValueError('connection must be "weak" or "strong"')
         _, comp = sc.connected_components(
-            self.matrix, self.directed, connection="weak", return_labels=True
+            self.matrix, self.directed, connection=connection, return_labels=True
         )
         return self._node_series(values=comp).sort_index()
 

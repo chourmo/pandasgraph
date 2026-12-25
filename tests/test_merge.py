@@ -146,3 +146,53 @@ def test_undirected_degrees_columns():
         "target_degree": [3, 1, 1],
     }
     assert list(deg.index) == [10, 20, 30]
+
+
+# directed_chains
+
+
+def test_directed_chains():
+    from pandasgraph import directed_chains
+
+    # 1 -> 2 -> 3 -> 4, with a branch 3 -> 5: the chain stops at 3
+    df = pd.DataFrame({"s": [1, 2, 3, 3, 9], "t": [2, 3, 4, 5, 8]}, index=list("abcde"))
+    res = directed_chains(df, "s", "t")
+    assert res.index.tolist() == list("abcde")
+    assert res.loc["a", "id"] == res.loc["b", "id"]
+    assert res.loc[["a", "b"], "pos"].tolist() == [0, 1]
+    assert len({res.loc["c", "id"], res.loc["d", "id"], res.loc["a", "id"]}) == 3
+    assert res["id"].tolist()[0] == 0
+
+
+def test_directed_chains_direction_keys_breaks():
+    from pandasgraph import directed_chains
+
+    # 1 -> 2 <- 3: opposite directions, no chain
+    df = pd.DataFrame({"s": [1, 3], "t": [2, 2]})
+    assert directed_chains(df, "s", "t")["id"].nunique() == 2
+    # a key change or a break stops the chain
+    df = pd.DataFrame({"s": [1, 2, 3], "t": [2, 3, 4], "name": ["a", "a", "b"]})
+    assert directed_chains(df, "s", "t", keys=["name"])["id"].tolist() == [0, 0, 1]
+    res = directed_chains(df, "s", "t", breaks=[True, False, False])
+    assert res["id"].tolist() == [0, 1, 1]
+    with pytest.raises(ValueError, match="length"):
+        directed_chains(df, "s", "t", breaks=[True])
+
+
+def test_directed_chains_cycle():
+    from pandasgraph import directed_chains
+
+    # a cycle 2 -> 3 -> 1 -> 2 starts at its first edge in the order of df
+    df = pd.DataFrame({"s": [2, 1, 3], "t": [3, 2, 1]})
+    res = directed_chains(df, "s", "t")
+    assert res["id"].nunique() == 1
+    assert res["pos"].tolist() == [0, 2, 1]
+
+
+def test_node_groups():
+    from pandasgraph import node_groups
+
+    res = node_groups([5, 7, 20], [6, 6, 21])
+    assert res.to_dict() == {5: 5, 6: 5, 7: 5, 20: 20, 21: 20}
+    with pytest.raises(ValueError, match="length"):
+        node_groups([1], [2, 3])

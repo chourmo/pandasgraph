@@ -1033,3 +1033,18 @@ class TestLimitValidation:
     def test_negative_or_nan(self, limit):
         with pytest.raises(ValueError, match="non-negative"):
             _chain().reach(pd.Series(0.0, index=[0]), limit=limit)
+
+
+def test_components_strong():
+    from pandasgraph import components
+
+    # 1 <-> 2 both ways, 2 -> 3 one way: weak one component, strong two
+    g = PandasGraph(pd.Series([1, 2, 2]), pd.Series([2, 1, 3]), directed=True)
+    assert g.components().nunique() == 1
+    strong = g.components("strong")
+    assert strong[1] == strong[2] != strong[3]
+    with pytest.raises(ValueError, match="strong"):
+        g.components("other")
+    df = pd.DataFrame({"s": [1, 2, 2], "t": [2, 1, 3]})
+    by_edge = components(df, "s", "t", graph=g, connection="strong")
+    assert by_edge.iloc[0] == by_edge.iloc[1]
