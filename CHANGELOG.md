@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `directed_chains` groups directed edges into chains through the nodes with exactly one edge in and one edge out, in the direction of the edges (for example one way streets in the direction of traffic), optionally with key columns that must stay equal and breaks given by the caller; each edge gets the id of its chain and its position along it. A cycle without other edges in or out becomes one chain. Unlike `merge_chains`, the direction is kept and chains have no maximum length.
+- `node_groups` gives the groups of nodes joined by pairs: the representative (smallest id) of the group of each node.
+- `PandasGraph.components` and `components` take `connection="strong"` for the strongly connected components of a directed graph; `"weak"` stays the default.
+
 ## 1.0.2
 
 ### Fixed

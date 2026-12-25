@@ -26,8 +26,9 @@ def components(
     target: str | None = None,
     *,
     graph: PandasGraph | None = None,
+    connection: str = "weak",
 ) -> pd.Series:
-    """Weakly connected component id of each edge.
+    """Connected component id of each edge.
 
     Parameters
     ----------
@@ -37,6 +38,11 @@ def components(
         Node id columns; `target` is only needed without `graph`.
     graph : PandasGraph, optional
         Graph of the edges, built from `source` and `target` if None.
+    connection : {"weak", "strong"}, default "weak"
+        Weakly connected components (a directed graph read as undirected), or
+        strongly connected components of a directed graph. With strong
+        components, the component of an edge is the one of its source: an edge
+        between two components gets the component of its source.
 
     Returns
     -------
@@ -44,8 +50,7 @@ def components(
         The component id of each edge, with the index of `df`.
     """
     graph = _graph(df, source, target, graph)
-    # weakly connected components: a directed graph is read as undirected
-    df_comp = graph.components()
+    df_comp = graph.components(connection)
     res = pd.merge(
         df[[source]],
         df_comp.to_frame("_comp"),

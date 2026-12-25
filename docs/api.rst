@@ -44,6 +44,10 @@ Edge helpers
 
 .. autofunction:: merge_chains
 
+.. autofunction:: directed_chains
+
+.. autofunction:: node_groups
+
 Warnings
 --------
 

@@ -43,6 +43,142 @@ def merge_chains(
     return _ChainIds(df, source, target).ids(dropna=dropna, max_length=max_length)
 
 
+def directed_chains(
+    df: pd.DataFrame,
+    source: str,
+    target: str,
+    *,
+    keys: list[str] | None = None,
+    breaks=None,
+) -> pd.DataFrame:
+    """Chains of directed edges, through the nodes with exactly one edge in and
+    one edge out, in the direction of the edges, vectorized.
+
+    Unlike merge_chains, the direction of the edges is kept (for example one way
+    streets oriented in the direction of traffic): a chain continues from an edge
+    to the next one when the node between them is the target of the first edge
+    only and the source of the second one only, among the edges of `df`.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Directed edges, from `source` to `target`.
+    source, target : str
+        Node id columns.
+    keys : list of str, optional
+        Columns that must be equal for a chain to continue (missing values are
+        equal); none if None.
+    breaks : array-like of bool, optional
+        Edges after which a chain stops, by position (for example a sharp turn
+        to the next edge, computed by the caller); none if None.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The index of `df`, columns id (chain id, from 0, in the order of the
+        first edge of each chain) and pos (position of the edge along its chain,
+        from 0). A cycle of edges without any other edge in or out becomes a
+        chain that starts at its first edge in the order of `df`.
+    """
+    n = len(df)
+    src = df[source].to_numpy()
+    tgt = df[target].to_numpy()
+    nodes, inv = np.unique(np.concatenate([src, tgt]), return_inverse=True)
+    s_i, t_i = inv[:n], inv[n:]
+    indeg = np.bincount(t_i, minlength=len(nodes))
+    outdeg = np.bincount(s_i, minlength=len(nodes))
+    out_edge = np.full(len(nodes), -1)
+    out_edge[s_i] = np.arange(n)
+    through = (indeg[t_i] == 1) & (outdeg[t_i] == 1)
+    nxt = np.where(through, out_edge[t_i], -1)
+    if keys:
+        # a chain continues where every key is equal (missing values too)
+        same = np.ones(n, dtype=bool)
+        m = nxt >= 0
+        for col in keys:
+            values = pd.factorize(df[col], use_na_sentinel=False)[0]
+            same[m] &= values[nxt[m]] == values[m]
+        nxt[~same] = -1
+    if breaks is not None:
+        breaks = np.asarray(breaks, dtype=bool)
+        if breaks.shape != (n,):
+            raise ValueError("breaks must have the length of df")
+        nxt[breaks] = -1
+    nxt[nxt == np.arange(n)] = -1
+
+    chain = np.full(n, -1)
+    pos = np.full(n, -1)
+    has_prev = np.zeros(n, dtype=bool)
+    has_prev[nxt[nxt >= 0]] = True
+    heads = np.flatnonzero(~has_prev)
+    next_id = 0
+    while True:
+        cur = heads
+        ids = next_id + np.arange(len(cur))
+        next_id += len(cur)
+        k = 0
+        while len(cur):
+            chain[cur], pos[cur] = ids, k
+            step = nxt[cur]
+            keep = step >= 0
+            keep[keep] &= chain[step[keep]] < 0
+            cur, ids, k = step[keep], ids[keep], k + 1
+        left = np.flatnonzero(chain < 0)
+        if not len(left):
+            break
+        # cycles: each one starts at its first edge in the order of df
+        heads = _cycle_starts(left, nxt)
+    # chain ids in the order of the first edge of each chain
+    first = pd.Series(np.arange(n)).groupby(chain).min()
+    rank = pd.Series(np.arange(len(first)), index=first.sort_values().index)
+    return pd.DataFrame(
+        {"id": rank.reindex(chain).to_numpy(), "pos": pos},
+        index=df.index,
+    )
+
+
+def _cycle_starts(left: np.ndarray, nxt: np.ndarray) -> np.ndarray:
+    """The first edge (smallest position) of each cycle of the edges left"""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n = len(nxt)
+    m = nxt[left] >= 0
+    graph = coo_matrix((np.ones(int(m.sum())), (left[m], nxt[left][m])), shape=(n, n))
+    _, label = connected_components(graph, directed=True, connection="weak")
+    groups = pd.Series(left).groupby(label[left]).min()
+    return groups.to_numpy()
+
+
+def node_groups(first, second) -> pd.Series:
+    """Groups of nodes joined by pairs, vectorized.
+
+    Parameters
+    ----------
+    first, second : array-like
+        The two nodes of each pair, of the same length.
+
+    Returns
+    -------
+    pandas.Series
+        The representative of the group of each node of the pairs (its
+        smallest node id), indexed by node id, sorted.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    first, second = np.asarray(first), np.asarray(second)
+    if first.shape != second.shape:
+        raise ValueError("first and second must have the same length")
+    nodes, inv = np.unique(np.concatenate([first, second]), return_inverse=True)
+    n = len(nodes)
+    k = len(first)
+    graph = coo_matrix((np.ones(k), (inv[:k], inv[k:])), shape=(n, n))
+    _, label = connected_components(graph, directed=False)
+    representative = pd.Series(nodes).groupby(label).transform("min").to_numpy()
+    return pd.Series(representative, index=nodes)
+
+
 class _ChainIds:
     """Extract unique ids and position for arcs to merge in a graph dataframe"""
 
