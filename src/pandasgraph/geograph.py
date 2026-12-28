@@ -9,6 +9,7 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
+from pandasgraph._typing import ArrayLike
 from pandasgraph._warnings import warn
 from pandasgraph.pandasgraph import PandasGraph
 from pandasgraph.topology import check_lines, topology
@@ -141,13 +142,13 @@ class GeoPandasGraph(PandasGraph):
         source: str | pd.Series | None = "from",
         target: str | pd.Series | None = "to",
         *,
-        weights: str | pd.Series | np.ndarray | None = None,
-        reverse_weights: str | pd.Series | np.ndarray | None = None,
-        forward: str | pd.Series | np.ndarray | None = None,
-        backward: str | pd.Series | np.ndarray | None = None,
+        weights: str | pd.Series | ArrayLike | None = None,
+        reverse_weights: str | pd.Series | ArrayLike | None = None,
+        forward: str | pd.Series | ArrayLike | None = None,
+        backward: str | pd.Series | ArrayLike | None = None,
         directed: bool = False,
         tolerance: float | None = None,
-        mask: str | pd.Series | np.ndarray | None = None,
+        mask: str | pd.Series | ArrayLike | None = None,
     ) -> "GeoPandasGraph":
         """Create a GeoPandasGraph from a GeoDataFrame of LineStrings, one
         row per edge.
@@ -165,7 +166,7 @@ class GeoPandasGraph(PandasGraph):
         ----------
         lines : geopandas.GeoDataFrame
             LineStrings, one per edge.
-        source, target : str, pandas.Series or numpy.ndarray, optional
+        source, target : str, pandas.Series or array-like, optional
             Node ids of the first and last point of each line. With both None,
             they are computed by `topology`.
         weights, reverse_weights, forward, backward : optional
@@ -176,7 +177,7 @@ class GeoPandasGraph(PandasGraph):
         tolerance : float, optional
             With `source` and `target` None, the tolerance of `topology`, 1 by
             default.
-        mask : str, pandas.Series or numpy.ndarray, optional
+        mask : str, pandas.Series or array-like, optional
             Booleans, keep only these lines.
 
         Returns
@@ -314,7 +315,7 @@ class GeoPandasGraph(PandasGraph):
         return cKDTree(self._xy), internal
 
     def _snap_internal(
-        self, points: gpd.GeoSeries, max_distance: float
+        self, points: gpd.GeoSeries, max_distance: float | None
     ) -> tuple[np.ndarray, np.ndarray]:
         """Internal index of the nearest node of each point (-1 if none
         within max_distance) and its distance (inf if none)"""
@@ -326,6 +327,8 @@ class GeoPandasGraph(PandasGraph):
         if not np.isin(types, (-1, 0)).all():
             raise TypeError("points must be Points")
 
+        if max_distance is None:
+            max_distance = np.inf
         valid = (types == 0) & ~shapely.is_empty(geoms)
         xy = np.full((len(geoms), 2), np.nan)
         xy[valid] = shapely.get_coordinates(geoms[valid])
@@ -349,7 +352,7 @@ class GeoPandasGraph(PandasGraph):
         self,
         points: gpd.GeoSeries | gpd.GeoDataFrame,
         *,
-        max_distance: float = np.inf,
+        max_distance: float | None = None,
     ) -> pd.DataFrame:
         """Nearest node of each point, within max_distance.
 
@@ -360,8 +363,8 @@ class GeoPandasGraph(PandasGraph):
         ----------
         points : geopandas.GeoSeries or geopandas.GeoDataFrame
             Points.
-        max_distance : float
-            Maximum distance from a point to its node.
+        max_distance : float, optional
+            Maximum distance from a point to its node, no maximum if None.
 
         Returns
         -------
@@ -390,12 +393,12 @@ class GeoPandasGraph(PandasGraph):
         self,
         points: gpd.GeoSeries | gpd.GeoDataFrame,
         *,
-        costs: float | str | pd.Series | np.ndarray = 0.0,
+        costs: float | str | pd.Series | ArrayLike = 0.0,
         limit: float | None = None,
         direction: str = "to",
-        max_snap: float = np.inf,
+        max_snap: float | None = None,
         snap_speed: float | None = None,
-        group: str | pd.Series | np.ndarray | None = None,
+        group: str | pd.Series | ArrayLike | None = None,
         chunk_size: int | None = None,
     ) -> gpd.GeoDataFrame:
         """Nodes reached from points left at costs.
@@ -407,7 +410,7 @@ class GeoPandasGraph(PandasGraph):
         ----------
         points : geopandas.GeoSeries or geopandas.GeoDataFrame
             Points.
-        costs : float, str, pandas.Series or numpy.ndarray
+        costs : float, str, pandas.Series or array-like
             Cost of each point (finite, >= 0): one value, a column name, a
             Series with the index of `points`, or an array.
         limit : float, optional
@@ -416,13 +419,13 @@ class GeoPandasGraph(PandasGraph):
             "to" (default) for costs from the points to each node, "from" for
             costs from each node to the points, such as the time to the
             nearest equipment on a directed graph.
-        max_snap : float
+        max_snap : float, optional
             Maximum distance from a point to its node, points further from
-            any node are ignored.
+            any node are ignored; no maximum if None.
         snap_speed : float, optional
             The start cost of a point adds its distance to its node divided by
             `snap_speed`. None: no cost to snap.
-        group : str, pandas.Series or numpy.ndarray, optional
+        group : str, pandas.Series or array-like, optional
             One search per group: a column name, a Series with the index of
             `points`, or an array. None: a single search.
         chunk_size : int, optional
@@ -464,7 +467,7 @@ class GeoPandasGraph(PandasGraph):
         limit: float | None,
         *,
         direction: str = "to",
-        max_snap: float = np.inf,
+        max_snap: float | None = None,
         snap_speed: float | None = None,
         chunk_size: int | None = None,
     ) -> "PointReachTable":
@@ -507,7 +510,7 @@ class GeoPandasGraph(PandasGraph):
         values: str | list[str],
         distance: float | list[float],
         *,
-        max_snap: float = np.inf,
+        max_snap: float | None = None,
         **kwargs,
     ) -> gpd.GeoDataFrame:
         """Aggregate, for every node, the values of the points whose node is
@@ -524,9 +527,9 @@ class GeoPandasGraph(PandasGraph):
             Column name, or list of column names, of `points`.
         distance : float or list of float
             Maximum distance, or a list of distances.
-        max_snap : float
+        max_snap : float, optional
             Maximum distance from a point to its node, points further from
-            any node are ignored, with a warning.
+            any node are ignored, with a warning; no maximum if None.
         **kwargs
             agg, decay, direction, engine... of `PandasGraph.aggregate`.
 
@@ -597,7 +600,7 @@ class PointReachTable:
         limit: float | None,
         *,
         direction: str = "to",
-        max_snap: float = np.inf,
+        max_snap: float | None = None,
         snap_speed: float | None = None,
         chunk_size: int | None = None,
     ):
@@ -650,12 +653,12 @@ class PointReachTable:
 
     def combine(
         self,
-        labels: pd.Index | np.ndarray | list,
+        labels: pd.Index | ArrayLike,
         *,
-        costs: float | np.ndarray | pd.Series = 0.0,
+        costs: float | pd.Series | ArrayLike = 0.0,
         limit: float | None = None,
         cap: float | None = None,
-        group: np.ndarray | pd.Series | None = None,
+        group: pd.Series | ArrayLike | None = None,
     ) -> pd.Series:
         """Lowest cost of every node reached from points left at costs.
 
@@ -666,16 +669,16 @@ class PointReachTable:
 
         Parameters
         ----------
-        labels : list, numpy.ndarray or pandas.Index
+        labels : array-like or pandas.Index
             Point labels, repeated as needed.
-        costs : float, numpy.ndarray or pandas.Series
+        costs : float, array-like or pandas.Series
             Cost of each label (finite, >= 0), or one for all.
         limit : float, optional
             None for no limit, or the maximum cost of a node.
         cap : float, optional
             Maximum cost from a point, snap included, by default the table
             limit.
-        group : numpy.ndarray or pandas.Series, optional
+        group : array-like or pandas.Series, optional
             One search per group, a group per label. None: a single search.
 
         Returns

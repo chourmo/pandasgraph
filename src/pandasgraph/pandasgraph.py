@@ -6,6 +6,7 @@ import pyarrow as pa
 import scipy.sparse as ss
 import scipy.sparse.csgraph as sc
 
+from pandasgraph._typing import ArrayLike
 from pandasgraph.aggregate import aggregate as _aggregate
 from pandasgraph.nearest import reach_k as _reach_k
 from pandasgraph.utils import check_direction, csr_to_source_target
@@ -171,15 +172,15 @@ class PandasGraph:
     def from_frame(
         cls,
         df: pd.DataFrame,
-        source: str | pd.Series | np.ndarray = "source",
-        target: str | pd.Series | np.ndarray = "target",
+        source: str | pd.Series | ArrayLike = "source",
+        target: str | pd.Series | ArrayLike = "target",
         *,
-        forward: str | pd.Series | np.ndarray | None = None,
-        backward: str | pd.Series | np.ndarray | None = None,
-        weights: str | pd.Series | np.ndarray | None = None,
-        reverse_weights: str | pd.Series | np.ndarray | None = None,
+        forward: str | pd.Series | ArrayLike | None = None,
+        backward: str | pd.Series | ArrayLike | None = None,
+        weights: str | pd.Series | ArrayLike | None = None,
+        reverse_weights: str | pd.Series | ArrayLike | None = None,
         directed: bool | None = None,
-        mask: str | pd.Series | np.ndarray | None = None,
+        mask: str | pd.Series | ArrayLike | None = None,
     ) -> "PandasGraph":
         """Create a graph from a DataFrame of edges, one row per edge.
 
@@ -190,11 +191,11 @@ class PandasGraph:
         ----------
         df : pandas.DataFrame
             Edges.
-        source, target : str, pandas.Series or numpy.ndarray
+        source, target : str, pandas.Series or array-like
             Node ids.
         forward, backward, weights, reverse_weights, directed : optional
             As in `PandasGraph`.
-        mask : str, pandas.Series or numpy.ndarray, optional
+        mask : str, pandas.Series or array-like, optional
             Booleans, keep only these rows.
 
         Returns
@@ -365,7 +366,7 @@ class PandasGraph:
             return ids
         return np.take(mapper, cls._as_array(ids))
 
-    def to_internal(self, ids: pd.Series | np.ndarray | list | None) -> np.ndarray:
+    def to_internal(self, ids: pd.Series | ArrayLike | None) -> np.ndarray:
         """Convert node ids to internal indices.
 
         A dense table is used for small non-negative integer ids, a hash
@@ -373,7 +374,7 @@ class PandasGraph:
 
         Parameters
         ----------
-        ids : list, numpy.ndarray, pandas.Series or pandas.Index, optional
+        ids : array-like, pandas.Series or pandas.Index, optional
             Node ids.
 
         Returns
@@ -408,13 +409,13 @@ class PandasGraph:
         return internal.astype(np.int64, copy=False)
 
     def to_external(
-        self, ids: pd.Series | np.ndarray | list | None, *, guard=None
+        self, ids: pd.Series | ArrayLike | None, *, guard=None
     ) -> np.ndarray:
         """Convert internal indices to node ids.
 
         Parameters
         ----------
-        ids : list, numpy.ndarray, pandas.Series or pandas.Index, optional
+        ids : array-like, pandas.Series or pandas.Index, optional
             Internal indices.
         guard : optional
             A value kept unchanged, such as -1 for a missing index.
@@ -986,7 +987,7 @@ class PandasGraph:
 
     def isochrones(
         self,
-        starts: pd.Index | np.ndarray | list,
+        starts: pd.Index | ArrayLike,
         *,
         limit: float | pd.Series | None = None,
         chunk_size: int | None = None,
@@ -995,7 +996,7 @@ class PandasGraph:
 
         Parameters
         ----------
-        starts : list, numpy.ndarray or pandas.Index
+        starts : array-like or pandas.Index
             Start node ids.
         limit : float or pandas.Series, optional
             None for no limit, a number for the same maximum cost from every
@@ -1268,7 +1269,7 @@ class PandasGraph:
 
     def reach_table(
         self,
-        starts: pd.Index | np.ndarray | list,
+        starts: pd.Index | ArrayLike,
         limit: float | None,
         *,
         direction: str = "to",
@@ -1279,7 +1280,7 @@ class PandasGraph:
 
         Parameters
         ----------
-        starts : list, numpy.ndarray or pandas.Index
+        starts : array-like or pandas.Index
             Node ids, duplicates are computed once.
         limit : float or None
             Maximum cost stored, None for no limit.
@@ -1483,7 +1484,7 @@ class ReachTable:
     def __init__(
         self,
         graph: PandasGraph,
-        starts: pd.Index | np.ndarray | list,
+        starts: pd.Index | ArrayLike,
         limit: float | None,
         *,
         direction: str = "to",

@@ -658,3 +658,17 @@ class TestRemoved:
         table = chain.points_reach_table(points, 100)
         with pytest.raises(TypeError, match="positional"):
             table.combine(["a"], [5.0], 20)
+
+
+@pytest.mark.parametrize("unlimited", [None, np.inf])
+def test_snap_without_maximum_distance(unlimited):
+    lines = gpd.GeoDataFrame(
+        {"from": [1], "to": [2]},
+        geometry=[shapely.LineString([(0, 0), (10, 0)])],
+        crs="EPSG:2154",
+    )
+    graph = GeoPandasGraph.from_lines(lines)
+    points = gpd.GeoSeries([shapely.Point(0, 1000)], crs="EPSG:2154")
+
+    assert graph.snap(points, max_distance=unlimited)["distance"].tolist() == [1000]
+    assert graph.snap(points, max_distance=1)["distance"].isna().all()
