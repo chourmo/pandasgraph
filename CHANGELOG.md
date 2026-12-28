@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- No numpy type in the public signatures. The maximum distances `max_distance` of `GeoPandasGraph.snap` and `max_snap` of `reach_points`, `points_reach_table`, `aggregate_points` and `PointReachTable` are None by default, for no maximum; `numpy.inf` still works. Parameters that take values by position are typed as array-like: lists, tuples and arrays are accepted as before.
+
 ## 1.1.1 (2026-12-25)
 
 ### Fixed
