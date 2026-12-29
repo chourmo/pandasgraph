@@ -20,19 +20,19 @@
 - `node_groups` gives the groups of nodes joined by pairs: the representative (smallest id) of the group of each node.
 - `PandasGraph.components` and `components` take `connection="strong"` for the strongly connected components of a directed graph; `"weak"` stays the default.
 
-## 1.0.2
+## 1.0.2 (2026-12-23)
 
 ### Fixed
 
 - `merge_chains` merges a chain of two edges from a branch to a dead end (branch, node of degree 2, node of degree 1): each edge stayed alone, while longer chains to a dead end were merged. On the streets of a French region (BD TOPO, R93), 14,614 nodes of degree 2 were left between two edges for this reason.
 
-## 1.0.1
+## 1.0.1 (2026-12-22)
 
 ### Performance
 
 - `topology` finds the identical points with a hash table (`pandas.factorize`) instead of sorting them with `numpy.unique(axis=0)`: about 3 times faster on 1.1 million lines, with the same node ids.
 
-## 1.0.0
+## 1.0.0 (2026-12-21)
 
 pandasgraph 1.0 follows semantic versioning: a 1.x version does not break the API, and a name or argument is deprecated with a `PandasGraphDeprecationWarning` before its removal in the next major version.
 
@@ -58,13 +58,13 @@ The 0.x forms deprecated in 0.16 are removed: see the table of 0.16.0 for their 
 - The CI tests Linux, macOS and Windows, with the latest versions and with the oldest supported ones (Python 3.12 and the lower bounds of the dependencies), and builds the documentation.
 - The examples of the docstrings are tested.
 
-## 0.16.1
+## 0.16.1 (2026-12-21)
 
 ### Fixed
 
 - Warnings point at the code calling pandasgraph: the warnings of `aggregate_points` (points too far from any node), of the pandana engine (arc weights below 1) and of `topology` (geographic CRS) pointed inside pandasgraph when called through a decorated method or another function.
 
-## 0.16.0
+## 0.16.0 (2026-12-21)
 
 0.16 introduces the API of pandasgraph 1.0. The 0.x forms still work, with a `PandasGraphDeprecationWarning` (a `DeprecationWarning`, exported by `pandasgraph`); 1.0 removes them. To find them in your code, turn the warning into an error in your tests:
 
@@ -120,12 +120,12 @@ Arguments now given by keyword (0.15 positional calls warn):
 - `g.deadends()` is a `pd.Index` named `node`, not a numpy array.
 - The Series indexed by node, such as `degree()` and `components()`, have an index named `node`.
 
-## 0.15.0
+## 0.15.0 (2026-12-21)
 
 - Node ids of any type: integers of any size and sign, floats, text. A dense lookup table is only used for small non-negative integer ids.
 - Multigraph dummy nodes are never visible in results.
 
-## 0.14.0
+## 0.14.0 (2026-12-21)
 
 - Negative weights raise a `ValueError` (an undirected negative edge made scipy loop forever).
 - Giving only one of `forward` and `backward` raises a `ValueError`; integer directions are read as booleans, missing values as `False`.
