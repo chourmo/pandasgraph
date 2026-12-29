@@ -1,7 +1,8 @@
-"""Chains of edges without branches, to be merged into single edges"""
+"""Chains of edges to merge into single edges, and edges to split into parts"""
 
 import numpy as np
 import pandas as pd
+from pandas.api.types import is_integer_dtype
 
 from pandasgraph.indicators import undirected_degrees
 from pandasgraph.pandasgraph import PandasGraph
@@ -178,6 +179,130 @@ def node_groups(first, second) -> pd.Series:
     _, label = connected_components(graph, directed=False)
     representative = pd.Series(nodes).groupby(label).transform("min").to_numpy()
     return pd.Series(representative, index=nodes)
+
+
+def split_edges(
+    df: pd.DataFrame,
+    source: str,
+    target: str,
+    length: str,
+    cuts: pd.DataFrame,
+    *,
+    dropna: bool = False,
+) -> pd.DataFrame:
+    """Parts of the edges cut at positions along them, with a new node at each
+    cut, vectorized.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Edges.
+    source, target : str
+        Node id columns.
+    length : str
+        Column of the lengths of the edges, in the unit of the positions.
+    cuts : pandas.DataFrame
+        One row per cut, in any order: ``row`` (position of the edge in `df`),
+        ``position`` (distance from the source of the edge, between 0 and its
+        length, both excluded) and ``node`` (id of the node of the cut). Without
+        a node column, the nodes are numbered after the largest id of `df`, by
+        edge then position; the ids must be integers.
+    dropna : bool
+        If True, only the parts of the edges that are cut, otherwise every edge
+        of `df`, an edge without any cut being a single part.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per part, by edge in the order of `df` then along it, with the
+        index label of its edge. Columns row (position of the edge in `df`), pos
+        (position of the part in its edge, from 0), start and end (distances from
+        the source of the edge), the source and target columns of `df`, first and
+        last (true when the part keeps the source, or the target, of the edge).
+
+    Examples
+    --------
+    >>> streets = pd.DataFrame({"source": [1], "target": [2], "length": [100.0]})
+    >>> cuts = pd.DataFrame({"row": [0], "position": [40.0], "node": [12]})
+    >>> parts = split_edges(streets, "source", "target", "length", cuts)
+    >>> parts[["source", "target", "start", "end"]]
+       source  target  start    end
+    0       1      12    0.0   40.0
+    0      12       2   40.0  100.0
+    """
+    own = ["row", "pos", "start", "end", "first", "last"]
+    if source in own or target in own:
+        raise ValueError(f"source and target must not be one of {own}")
+    missing = {"row", "position"} - set(cuts.columns)
+    if missing:
+        raise ValueError(f"cuts must have the columns {sorted(missing)}")
+    if cuts[["row", "position"]].isna().any(axis=None):
+        raise ValueError("cuts must not contain missing values")
+    row = cuts["row"].to_numpy("int64")
+    position = cuts["position"].to_numpy("float64")
+    if ((row < 0) | (row >= len(df))).any():
+        raise ValueError("the rows of cuts must be positions in df")
+    order = np.lexsort((position, row))
+    row, position = row[order], position[order]
+    size = df[length].to_numpy("float64", na_value=np.nan)
+    if not ((position > 0) & (position < size[row])).all():
+        raise ValueError("cuts must be between the ends of their edge")
+    if ((np.diff(row) == 0) & (np.diff(position) == 0)).any():
+        raise ValueError("an edge must not be cut twice at the same position")
+
+    cut = np.bincount(row, minlength=len(df))
+    edges = np.flatnonzero(cut) if dropna else np.arange(len(df))
+    count = cut[edges] + 1
+    part = np.repeat(edges, count)
+    pos = np.arange(len(part)) - np.repeat(np.cumsum(count) - count, count)
+    first, last = pos == 0, pos == np.repeat(count - 1, count)
+    start, end = np.zeros(len(part)), size[part]
+    start[~first], end[~last] = position, position
+
+    sources = df[source].iloc[part].reset_index(drop=True)
+    targets = df[target].iloc[part].reset_index(drop=True)
+    if len(row):
+        nodes = _cut_nodes(df, source, target, cuts, order)
+        sources[~first] = _like_ids(nodes, sources)
+        targets[~last] = _like_ids(nodes, targets)
+    res = pd.DataFrame(
+        {
+            "row": part,
+            "pos": pos,
+            "start": start,
+            "end": end,
+            source: sources,
+            target: targets,
+            "first": first,
+            "last": last,
+        }
+    )
+    return res.set_axis(df.index[part])
+
+
+def _cut_nodes(df, source, target, cuts, order) -> pd.Series:
+    """Node of each cut in the order given, new ones without a node column"""
+    if "node" in cuts:
+        nodes = cuts["node"].iloc[order]
+        if nodes.isna().any():
+            raise ValueError("cuts must not contain missing values")
+        return nodes
+    if not (is_integer_dtype(df[source]) and is_integer_dtype(df[target])):
+        raise ValueError("cuts must have a node column when ids are not integers")
+    first = int(max(df[source].max(), df[target].max())) + 1
+    return pd.Series(np.arange(first, first + len(order)))
+
+
+def _like_ids(nodes: pd.Series, ids: pd.Series):
+    """Values of nodes with the type of ids"""
+    try:
+        res = nodes.astype(ids.dtype)
+        same = bool((res == nodes).all())
+    except (TypeError, ValueError, OverflowError):
+        same = False
+    if not same:
+        raise ValueError("the nodes of cuts must have the type of the ids of df")
+    return res.array
 
 
 class _ChainIds:

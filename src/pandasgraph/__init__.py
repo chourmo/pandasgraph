@@ -15,7 +15,7 @@ from pandasgraph.indicators import (
     is_deadend,
     undirected_degrees,
 )
-from pandasgraph.merge import directed_chains, merge_chains, node_groups
+from pandasgraph.merge import directed_chains, merge_chains, node_groups, split_edges
 from pandasgraph.pandasgraph import PandasGraph, ReachTable
 from pandasgraph.topology import first_last_points, topology
 
@@ -53,6 +53,7 @@ __all__ = [
     "is_deadend",
     "merge_chains",
     "node_groups",
+    "split_edges",
     "topology",
     "undirected_degrees",
 ]
