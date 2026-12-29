@@ -59,6 +59,8 @@ jobs:
 
       - run: pixi run lint
 
+      - run: pixi run ruff format --check src tests
+
   test:
     # the latest versions (default environment) and the oldest supported ones
     # (Python 3.12 and the lower bounds of the dependencies), on each platform
