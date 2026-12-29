@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `split_edges` gives the parts of edges cut at positions along them, the reverse of `merge_chains`: the source and target of each part, with a new node at each cut, and its start and end along its edge. The nodes are given, of any type, or numbered after the largest integer id.
+
 ## 1.1.2 (2026-12-28)
 
 ### Changed

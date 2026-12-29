@@ -44,6 +44,8 @@ Edge helpers
 
 .. autofunction:: merge_chains
 
+.. autofunction:: split_edges
+
 .. autofunction:: directed_chains
 
 .. autofunction:: node_groups
