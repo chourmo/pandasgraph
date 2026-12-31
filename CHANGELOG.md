@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `NodeEdges`, the table of the edges that meet each node, to go through a network from edge to edge: `degree()`, `edges(nodes)` for the edges of nodes with the node at their other end, and `around(nodes, steps)` for the mask of the edges within a number of edges, with the nodes where the search goes on (`through`) and the edges reached by one end or by both (`ends`). Edges are given by their position; `PandasGraph` gives nodes only.
+
 ## 1.2.0 (2026-12-29)
 
 ### Added

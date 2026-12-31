@@ -16,6 +16,7 @@ from pandasgraph.indicators import (
     undirected_degrees,
 )
 from pandasgraph.merge import directed_chains, merge_chains, node_groups, split_edges
+from pandasgraph.nodeedges import NodeEdges
 from pandasgraph.pandasgraph import PandasGraph, ReachTable
 from pandasgraph.topology import first_last_points, topology
 
@@ -43,6 +44,7 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "NodeEdges",
     "PandasGraph",
     "PandasGraphDeprecationWarning",
     "ReachTable",

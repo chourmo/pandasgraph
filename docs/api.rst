@@ -34,6 +34,9 @@ Topology
 Edge helpers
 ------------
 
+.. autoclass:: NodeEdges
+   :members:
+
 .. autofunction:: components
 
 .. autofunction:: filter_components
