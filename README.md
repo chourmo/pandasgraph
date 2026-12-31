@@ -294,6 +294,7 @@ These functions take a DataFrame of edges and its source and target columns. The
 - `is_deadend(df, "source", "target")`: boolean mask of edges touching a dead end.
 - `filter_components(df, "source", "target", min_size=...)`: keep the edges of the components with at least `min_size` nodes. With the default `min_size=None`, keep the largest component only.
 - `merge_chains(df, "source", "target")`: group edges forming chains without branches, joined at nodes of degree 2. For each edge, returns the chain `id`, its position `pos` in the chain, and `reversed`, true when the edge must be reversed to follow the chain. Chains start at a branch: an isolated path without any branch is not merged.
+- `NodeEdges(df, "source", "target")`: table of the edges that meet each node, computed once. `edges(nodes)` gives the edges of nodes and the node at their other end, `around(nodes, steps, through=..., ends=...)` the mask of the edges within a number of edges, for example up to the next junctions, and `degree()` the number of edges of each node.
 - `split_edges(df, "source", "target", "length", cuts)`: the reverse, parts of the edges cut at positions along them, with a new node at each cut. For each part, returns its edge, its position `pos` in it, its `start` and `end` along it, and its source and target. Cut the geometry of the lines with `start` and `end`.
 
 ## Versioning and upgrading from 0.x
