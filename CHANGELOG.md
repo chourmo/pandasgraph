@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `lowest_cost_ways`, the links of the way of lowest cost from each source to its own target, when each way has its own graph: one search finds all the ways, whatever their number.
+
+### Fixed
+
+- `shortest_distances` and `shortest_paths` with a limit per pair, and `ArcGraph.match`, failed if the limits were almost equal, different by a rounding error only.
+
 ## 1.5.0 (2027-01-02)
 
 ### Added

@@ -528,6 +528,13 @@ class TestLimit:
         res = getattr(chain_undirected, method)(pairs, limit=limit)
         assert list(res.index) == [(0, 3), (1, 3)]
 
+    def test_limits_almost_equal(self, chain_undirected):
+        pairs = _make_pairs([(0, 1), (1, 2), (2, 3)])
+        limit = pd.Series([635.4, np.nextafter(635.4, 700), 635.4], index=pairs)
+        result = chain_undirected.shortest_distances(pairs, limit=limit)
+        expected = chain_undirected.shortest_distances(pairs, limit=700)
+        assert result.equals(expected)
+
     def test_limit_missing_pair(self, chain_undirected):
         pairs = _make_pairs([(0, 3), (1, 3)])
         limit = pd.Series([1.0], index=pairs[:1])
