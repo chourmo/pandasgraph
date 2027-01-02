@@ -1,11 +1,15 @@
 """Chains of edges to merge into single edges, and edges to split into parts"""
 
+import logging
+
 import numpy as np
 import pandas as pd
 from pandas.api.types import is_integer_dtype
 
 from pandasgraph.indicators import undirected_degrees
 from pandasgraph.pandasgraph import PandasGraph
+
+logger = logging.getLogger(__name__)
 
 
 def merge_chains(
@@ -29,7 +33,8 @@ def merge_chains(
     source, target : str
         Node id columns.
     max_length : int
-        Maximum number of edges of a chain.
+        Maximum number of edges of a chain: a longer one is cut in parts of this
+        number of edges, the last one shorter.
     dropna : bool
         If True, only the edges of chains, otherwise every edge of `df`, an
         edge out of any chain being its own chain.
@@ -371,7 +376,7 @@ class _ChainIds:
         pairs = pairs.loc[(pairs[_s_deg] == 2) | (pairs[_t_deg] == 2)]
         subset = pairs.loc[(pairs[_s_deg] > 2) & (pairs["arcid_0"] > 0)]
 
-        res.append(self._parse_lids(subset, index, mapper, max_length))
+        res.append(self._parse_lids(subset, index, mapper))
         res = pd.concat(res)
 
         # case 2 : iterate on backward if forward not traversed
@@ -385,7 +390,7 @@ class _ChainIds:
 
         res = [res.copy()]
         subset = pairs.loc[(pairs[_s_deg] > 2) & (pairs["arcid_0"] < 0)]
-        res.append(self._parse_lids(subset, index, mapper, max_length))
+        res.append(self._parse_lids(subset, index, mapper))
         res = pd.concat(res)
 
         # drop duplicated rows and return position, linear id and if reversed
@@ -398,6 +403,26 @@ class _ChainIds:
         res = res.sort_values(["id", "pos"])
         res = res.drop_duplicates("arcid", keep="first", ignore_index=True)
         res["id"] = pd.factorize(res["id"])[0]
+        chains, longest = (
+            res["id"].nunique(),
+            int(res["pos"].max() + 1 if len(res) else 0),
+        )
+        # a chain longer than max_length is cut in parts
+        part = res["pos"] // max_length
+        cut = int((part[res["pos"] % max_length == 0] > 0).sum())
+        if cut:
+            res["id"] = res.groupby(["id", part], sort=False).ngroup()
+            res["pos"] %= max_length
+        logger.info(
+            "merge_chains: %d edges of %d in %d chains, the longest has %d edges, "
+            "%d cuts at %d edges",
+            len(res),
+            len(self.data),
+            chains,
+            longest,
+            cut,
+            max_length,
+        )
         res["id"] = res["id"].astype("int64[pyarrow]")
         res["pos"] = res["pos"].astype("int32[pyarrow]")
 
@@ -513,7 +538,7 @@ class _ChainIds:
         df["pos"] = pos
         return df.loc[values != 0].copy()
 
-    def _parse_lids(self, df, index, mapper, max_iter):
+    def _parse_lids(self, df, index, mapper):
         subset = df.copy()
         pos = 0
         linearid = subset["arcid_0"].to_numpy()
@@ -523,9 +548,11 @@ class _ChainIds:
         pos += 1
         res.append(self._pack_lids(array, linearid, pos, mapper))
 
-        while np.count_nonzero(array) > 0 and pos < max_iter:
+        # a chain starts at a branch, so it has an end; the ended ones are left
+        while len(array) > 0:
             pos += 1
             array = np.take(index, array)
+            linearid, array = linearid[array != 0], array[array != 0]
             res.append(self._pack_lids(array, linearid, pos, mapper))
 
         return pd.concat(res)

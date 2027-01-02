@@ -1,6 +1,7 @@
 """Graphs with node coordinates: built from lines, with points snapped to
 their nearest node"""
 
+import logging
 from functools import cached_property
 
 import geopandas as gpd
@@ -14,6 +15,8 @@ from pandasgraph._warnings import warn
 from pandasgraph.pandasgraph import PandasGraph
 from pandasgraph.topology import check_lines, topology
 from pandasgraph.utils import check_direction
+
+logger = logging.getLogger(__name__)
 
 
 def _geoseries(points: gpd.GeoSeries | gpd.GeoDataFrame) -> gpd.GeoSeries:
@@ -214,6 +217,7 @@ class GeoPandasGraph(PandasGraph):
                 ("mask", mask),
             )
         }
+        given = len(lines)
         if values["mask"] is not None:
             keep = values.pop("mask").astype(bool)
             lines = lines.loc[keep]
@@ -248,6 +252,12 @@ class GeoPandasGraph(PandasGraph):
             usable = fwd | bwd
         if not usable.any():
             raise ValueError("No line left with an arc to travel")
+        logger.info(
+            "from_lines: %d lines of %d out of the mask, %d without an arc to travel",
+            given - n,
+            given,
+            n - int(usable.sum()),
+        )
 
         def _series(arr):
             return None if arr is None else pd.Series(arr[usable])
@@ -346,6 +356,11 @@ class GeoPandasGraph(PandasGraph):
             rows = np.flatnonzero(valid)[ok]
             node[rows] = internal[i[ok]]
             distance[rows] = d[ok]
+        far = int((node < 0).sum())
+        if far:
+            logger.info(
+                "%d points of %d without node within %g", far, len(node), max_distance
+            )
         return node, distance
 
     def snap(

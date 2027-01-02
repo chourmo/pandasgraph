@@ -1,11 +1,18 @@
 """Tests for merge_chains and filter_components, used by urbanstreets."""
 
 import itertools
+import logging
 
 import pandas as pd
 import pytest
 
-from pandasgraph import PandasGraph, filter_components, merge_chains, undirected_degrees
+from pandasgraph import (
+    PandasGraph,
+    filter_components,
+    merge_chains,
+    report,
+    undirected_degrees,
+)
 
 S, T = "source", "target"
 
@@ -207,3 +214,32 @@ def test_directed_chains_numbered_by_first_edge():
     res = directed_chains(df, "s", "t")
     assert res["id"].tolist() == [1, 0, 1]
     assert res["pos"].tolist() == [1, 0, 0]
+
+
+# ------------------------------------------------------------- length of chains
+@pytest.mark.parametrize("end", [[], [(350, 1003), (350, 1004)]])
+@pytest.mark.parametrize("n_edges", [99, 100, 101, 250, 350])
+def test_long_chains_are_cut_in_parts(n_edges, end):
+    edges = list(itertools.pairwise(range(n_edges + 1)))
+    ends = [(n_edges, b) for _, b in end]
+    df = pd.DataFrame(edges + [(0, 1001), (0, 1002)] + ends, columns=[S, T])
+    merged = merge(df)
+    assert_chains_follow(merged)
+    chain = merged.loc[merged.index < n_edges]
+    sizes = sorted(chain.groupby("id").size(), reverse=True)
+    full, rest = divmod(n_edges, 100)
+    assert sizes == [100] * full + [rest] * (rest > 0)
+    assert chain.groupby("id")["pos"].max().add(1).sum() == n_edges
+    longer = merge_chains(df, S, T, max_length=1000)
+    assert longer["id"].iloc[:n_edges].nunique() == 1
+
+
+def test_log_of_dropped_and_merged_edges(tmp_path):
+    df = pd.DataFrame([(1, 2), (2, 3), (3, 4), (1, 5), (1, 6), (8, 9)], columns=[S, T])
+    with report(tmp_path / "log" / "report.log") as path:
+        filter_components(df, S, T)
+        merge_chains(df, S, T)
+    text = path.read_text()
+    assert "1 edges of 6 dropped, 2 nodes of 8, 1 components of 2" in text
+    assert "merge_chains: 3 edges of 6 in 1 chains, the longest has 3 edges" in text
+    assert not logging.getLogger("pandasgraph").handlers[1:]

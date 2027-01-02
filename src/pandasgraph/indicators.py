@@ -4,9 +4,13 @@ Every function takes the edges, the source and target column names, and an
 optional graph already built from them; without it, an undirected graph is
 built from the source and target columns."""
 
+import logging
+
 import pandas as pd
 
 from pandasgraph.pandasgraph import PandasGraph
+
+logger = logging.getLogger(__name__)
 
 
 def _graph(
@@ -98,7 +102,18 @@ def filter_components(
     else:
         valid = counts.index[counts.to_numpy() >= min_size]
         kept = nodes.index[nodes.isin(valid).to_numpy()]
-    return df.loc[df[source].isin(kept)]
+    res = df.loc[df[source].isin(kept)]
+    logger.info(
+        "filter_components: %d edges of %d dropped, %d nodes of %d, "
+        "%d components of %d",
+        len(df) - len(res),
+        len(df),
+        len(nodes) - len(kept),
+        len(nodes),
+        len(counts) - nodes.loc[kept].nunique(),
+        len(counts),
+    )
+    return res
 
 
 def undirected_degrees(
