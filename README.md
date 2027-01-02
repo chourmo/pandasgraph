@@ -14,7 +14,7 @@ The package is published on the `urbandev` channel of prefix.dev:
 pixi add --channel https://prefix.dev/urbandev pandasgraph
 ```
 
-pandasgraph needs Python 3.12 or later. The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does not import geopandas. `GeoPandasGraph` also needs geopandas and shapely, imported on first use. Add them to your environment (`pixi add geopandas`), or install the `geo` extra with pip (`pandasgraph[geo]`). `aggregate(..., engine="pandana")` needs pandana, AGPL-3.0: `pixi add pandana`, or the `pandana` extra with pip. The conda package does not install them, but constrains their versions.
+pandasgraph needs Python 3.12 or later. The core needs pandas, numpy, scipy and pyarrow only: `import pandasgraph` does not import geopandas. `GeoPandasGraph` also needs geopandas and shapely, imported on first use. Add them to your environment (`pixi add geopandas`), or install the `geo` extra with pip (`pandasgraph[geo]`). `aggregate(..., engine="pandana")` needs pandana, AGPL-3.0: `pixi add pandana`, or the `pandana` extra with pip. The conda package does not install them, but constrains their versions. `ArcGraph.match` needs statisticshelpers, installed by the conda package; it is not on PyPI.
 
 ## Building a graph
 
@@ -286,6 +286,45 @@ lines = gpd.GeoSeries(
 sources, targets = topology(lines, tolerance=0.1)  # [0, 1, 2], [1, 2, 3]
 g = PandasGraph(sources, targets, weights=lines.length)
 ```
+
+## Matching sequences to arcs
+
+`ArcGraph` finds the arcs followed by a sequence: a trace, or a bus line known by its stops only. Its nodes are the directed arcs, so that a turn can have a cost, or be forbidden. The candidates of each step are given as a table, for example the arcs close to each point: no geometry is needed.
+
+```python
+import pandas as pd
+from pandasgraph import ArcGraph, arc_links, route_parts
+
+# a street 1-2, both ways, then a street from 2 to 3
+arcs = pd.DataFrame(
+    {"edge": [0, 0, 1], "source": [1, 2, 2], "target": [2, 1, 3], "time": [10, 10, 5]},
+    index=["a", "a back", "b"],
+)
+links = arc_links(arcs["source"], arcs["target"])
+edge = arcs["edge"]
+u_turn = links["arc"].map(edge) == links["next"].map(edge)
+g = ArcGraph(arcs["time"], links.assign(penalty=u_turn * 120))
+
+# the first stop is close to both ways of the street
+candidates = pd.DataFrame(
+    {
+        "sequence": 0,
+        "step": [0, 0, 1],
+        "arc": ["a", "a back", "b"],
+        "position": [0.5, 0.5, 1.0],
+        "cost": [2.0, 1.0, 0.0],
+    }
+)
+moves = pd.DataFrame(
+    {"limit": [300]}, index=pd.MultiIndex.from_tuples([(0, 1)])
+)
+matched = g.match(candidates, moves)
+matched["arc"].tolist()   # ['a', 'b']
+matched["route"].iloc[1]  # 10.0
+route_parts(matched)      # the part of each arc followed
+```
+
+`match` chooses one candidate by step, at the lowest total cost of the candidates and of the routes between them (hidden Markov model, Viterbi algorithm). For the points of a trace, give the distance along the trace as `expected`: a move then costs the difference between its route and this distance.
 
 ## Other helpers
 

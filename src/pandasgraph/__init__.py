@@ -9,6 +9,7 @@ import importlib
 from importlib.util import find_spec
 
 from pandasgraph._deprecation import PandasGraphDeprecationWarning
+from pandasgraph.arcgraph import ArcGraph, arc_links, route_parts
 from pandasgraph.indicators import (
     components,
     filter_components,
@@ -44,10 +45,12 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "ArcGraph",
     "NodeEdges",
     "PandasGraph",
     "PandasGraphDeprecationWarning",
     "ReachTable",
+    "arc_links",
     "components",
     "directed_chains",
     "filter_components",
@@ -55,6 +58,7 @@ __all__ = [
     "is_deadend",
     "merge_chains",
     "node_groups",
+    "route_parts",
     "split_edges",
     "topology",
     "undirected_degrees",
