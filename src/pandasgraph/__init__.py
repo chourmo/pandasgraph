@@ -22,6 +22,7 @@ from pandasgraph.merge import directed_chains, merge_chains, node_groups, split_
 from pandasgraph.nodeedges import NodeEdges
 from pandasgraph.pandasgraph import PandasGraph, ReachTable
 from pandasgraph.topology import first_last_points, topology
+from pandasgraph.ways import lowest_cost_ways
 
 # a library only adds a NullHandler: the application chooses where the log goes
 logging.getLogger(LOGGER).addHandler(logging.NullHandler())
@@ -61,6 +62,7 @@ __all__ = [
     "filter_components",
     "first_last_points",
     "is_deadend",
+    "lowest_cost_ways",
     "merge_chains",
     "node_groups",
     "report",

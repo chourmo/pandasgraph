@@ -326,6 +326,8 @@ route_parts(matched)      # the part of each arc followed
 
 `match` chooses one candidate by step, at the lowest total cost of the candidates and of the routes between them (hidden Markov model, Viterbi algorithm). For the points of a trace, give the distance along the trace as `expected`: a move then costs the difference between its route and this distance.
 
+If the candidates and the costs need a graph of their own for each sequence, build the links of these graphs in one table, with different nodes for each sequence: `lowest_cost_ways(links, ends)` finds the way of lowest cost of all of them in one search.
+
 ## Other helpers
 
 These functions take a DataFrame of edges and its source and target columns. They build an undirected graph of the edges, or use the one given as `graph=`.

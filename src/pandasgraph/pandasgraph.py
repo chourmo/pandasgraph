@@ -805,8 +805,11 @@ class PandasGraph:
         codes, _ = pd.factorize(keys)
         key_max = np.zeros(codes.max() + 1 if len(codes) else 0)
         np.maximum.at(key_max, codes, maxima)
-        bins = pd.cut(key_max, min(25, len(key_max))).codes
-        group = bins[codes]
+        # bins of the same width, one only if the maxima are equal
+        low, width = key_max.min(), np.ptp(key_max)
+        count = min(25, len(key_max))
+        bins = (key_max - low) / (width or 1) * count
+        group = np.minimum(bins.astype(np.int64), count - 1)[codes]
         for g in np.unique(group):
             pos = np.flatnonzero(group == g)
             yield pos, float(maxima[pos].max())

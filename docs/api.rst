@@ -34,6 +34,8 @@ Matching sequences to arcs
 
 .. autofunction:: route_parts
 
+.. autofunction:: lowest_cost_ways
+
 Topology
 --------
 
