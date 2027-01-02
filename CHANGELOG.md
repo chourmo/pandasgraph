@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0 (2027-01-02)
+
+### Added
+
+- `ArcGraph`, a graph that goes from arc to arc, with a cost for the turns. Its method `match` finds the arcs followed by many sequences at once (points of a trace, stops of a line) from a table of candidates, without geometry. `arc_links` gives the arcs that follow each other, and `route_parts` the part of each arc followed.
+
+### Changed
+
+- The conda package needs statisticshelpers, used by `ArcGraph.match` only. `import pandasgraph` works without it.
+- pandas 3.0.5 or later, the lower bound of statisticshelpers.
+
 ## 1.3.1 (2027-01-02)
 
 ### Changed

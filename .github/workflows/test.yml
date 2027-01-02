@@ -38,7 +38,10 @@ jobs:
               name = re.match(r"[A-Za-z0-9_.-]+", dep).group()
               project[name] = dep[len(name):]
           run = p["tool"]["pixi"]["package"]["run-dependencies"]
-          assert project == run, f"project.dependencies {project} != run-dependencies {run}"
+          # the packages of the urbandev channel are only in run-dependencies
+          urbandev = {"statisticshelpers"}
+          others = {k: v for k, v in run.items() if k not in urbandev}
+          assert project == others, f"project.dependencies {project} != run-dependencies {others}"
           extras = {}
           for deps in p["project"]["optional-dependencies"].values():
               for dep in deps:
@@ -48,11 +51,12 @@ jobs:
           assert extras == constraints, f"extras {extras} != run-constraints {constraints}"
           # the oldest environment pins the lower bounds, shapely excepted
           oldest = p["tool"]["pixi"]["feature"]["oldest"]["dependencies"]
-          for name, spec in {**project, **extras}.items():
+          for name, spec in {**run, **extras}.items():
               if name == "shapely":
                   continue
               lower = re.match(r">=([^,]+)", spec).group(1)
-              assert oldest[name] == f"{lower}.*", f"oldest {name} {oldest[name]} != {lower}.*"
+              pin = oldest[name]["version"] if isinstance(oldest[name], dict) else oldest[name]
+              assert pin == f"{lower}.*", f"oldest {name} {pin} != {lower}.*"
           python = re.match(r">= ?([0-9.]+)", p["project"]["requires-python"]).group(1)
           assert oldest["python"] == f"{python}.*", f"oldest python != {python}.*"
           PY

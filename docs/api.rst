@@ -24,6 +24,16 @@ They need geopandas and shapely.
 .. autoclass:: PointReachTable
    :members:
 
+Matching sequences to arcs
+--------------------------
+
+.. autoclass:: ArcGraph
+   :members:
+
+.. autofunction:: arc_links
+
+.. autofunction:: route_parts
+
 Topology
 --------
 
