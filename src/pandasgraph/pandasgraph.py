@@ -618,6 +618,8 @@ class PandasGraph:
     # memory used at once by the results of dijkstra: one row of distances, and
     # of predecessors for paths, per source of a chunk
     _CHUNK_BYTES = 256 * 2**20
+    # sources searched at once with a limit, in the part of the graph they reach
+    _LOCAL_SOURCES = 128
 
     def _chunk_size(self, chunk_size: int | None, row_bytes: int) -> int:
         """Number of sources computed at once: chunk_size, or as many as fit
@@ -659,10 +661,28 @@ class PandasGraph:
                 targets[pos],
             )
 
-    def _dijkstra(self, sources: np.ndarray, limit: float, predecessors: bool):
-        """Distances, and predecessors if asked, from sources: one row each"""
-        res = sc.dijkstra(
+    def _within(self, sources: np.ndarray, limit: float) -> np.ndarray:
+        """Internal indices, sorted, of the nodes within limit of any source"""
+        near = sc.dijkstra(
             self.matrix,
+            directed=self.directed,
+            indices=sources,
+            limit=limit,
+            min_only=True,
+        )
+        return np.flatnonzero(np.isfinite(near))
+
+    def _dijkstra(
+        self,
+        sources: np.ndarray,
+        limit: float,
+        predecessors: bool,
+        matrix: ss.csr_array | None = None,
+    ):
+        """Distances, and predecessors if asked, from sources: one row each.
+        Sources are rows of matrix, the graph by default"""
+        res = sc.dijkstra(
+            self.matrix if matrix is None else matrix,
             directed=self.directed,
             indices=sources,
             limit=limit,
@@ -795,13 +815,29 @@ class PandasGraph:
         without limit, every pair is kept, at an inf cost if out of reach."""
         # distances, and predecessors: 8 (+ 4) bytes per node of a row
         size = self._chunk_size(chunk_size, 12 if paths else 8)
+        # with a limit, a few sources at once in the part of the graph they
+        # reach: short rows, and few nodes when the sources are close
+        local = np.isfinite(limit)
+        if local and chunk_size is None:
+            size = min(size, self._LOCAL_SOURCES)
+        matrix, place = self.matrix, None
+        if local:
+            place = np.full(matrix.shape[0], -1, dtype=np.int64)
         cost = np.full(len(index), np.inf)
         positions, nodes, counts = [], [], []
         for sources, pos, rows, targets in self._pair_chunks(index, size):
+            if local:
+                near = self._within(sources, limit)
+                place[near] = np.arange(len(near))
+                sources, targets = place[sources], place[targets]
+                place[near] = -1
+                reached = targets >= 0
+                pos, rows, targets = pos[reached], rows[reached], targets[reached]
+                matrix = self.matrix[near][:, near]
             if paths:
-                dist, pred = self._dijkstra(sources, limit, predecessors=True)
+                dist, pred = self._dijkstra(sources, limit, True, matrix)
             else:
-                dist = self._dijkstra(sources, limit, predecessors=False)
+                dist = self._dijkstra(sources, limit, False, matrix)
             d = dist[rows, targets]
             cost[pos] = d
             del dist
@@ -815,6 +851,8 @@ class PandasGraph:
             pos, rows, targets = pos[keep], rows[keep], targets[keep]
             path, count = self._walk_paths(pred, rows, targets)
             del pred
+            if local:
+                path = near[path]
             if self.multigraph:
                 # drop the dummy nodes of parallel edges
                 pair_id = np.repeat(np.arange(len(count)), count)
@@ -891,12 +929,13 @@ class PandasGraph:
         ----------
         pairs : pandas.MultiIndex
             Node ids, sources on the first level and targets on the second.
+            With a limit, faster when close sources follow each other.
         limit : float or pandas.Series, optional
             None for no limit, a number for the same maximum cost for every
             pair, or a Series of maxima with the index of `pairs`.
         chunk_size : int, optional
             Number of sources computed at once, by default as many as fit in
-            256 MiB.
+            256 MiB, and at most 128 with a limit.
 
         Returns
         -------
@@ -924,12 +963,13 @@ class PandasGraph:
         ----------
         pairs : pandas.MultiIndex
             Node ids, sources on the first level and targets on the second.
+            With a limit, faster when close sources follow each other.
         limit : float or pandas.Series, optional
             None for no limit, a number for the same maximum cost for every
             pair, or a Series of maxima with the index of `pairs`.
         chunk_size : int, optional
             Number of sources computed at once, by default as many as fit in
-            256 MiB.
+            256 MiB, and at most 128 with a limit.
 
         Returns
         -------

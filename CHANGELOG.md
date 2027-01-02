@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 (2027-01-02)
+
+### Changed
+
+- `shortest_distances` and `shortest_paths` with a `limit` search each group of sources in the part of the graph within the limit only: faster with many sources on a large graph, and less memory. Same results. The searches are the shortest when pairs with close sources follow each other.
+
 ## 1.3.0 (2026-12-31)
 
 ### Added

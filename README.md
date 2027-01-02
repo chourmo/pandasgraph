@@ -103,6 +103,8 @@ g.shortest_paths(pairs, limit=pd.Series([3.0, 10.0], index=pairs))
 # 10     60       9.0  [10 20 30 50 60]
 ```
 
+A limit also makes the search faster, as only the part of the graph within it is used, for a group of sources at once: with many sources, give pairs with close sources one after the other.
+
 With a limit, pairs further apart than their maximum cost are dropped. Without a limit, a pair with no path gets an `inf` cost in `shortest_distances`, and is dropped from `shortest_paths`. A pair at cost 0 is kept by both.
 
 Results keep the order of the pairs, one row per pair, duplicated pairs included. `path` is a pyarrow list of node ids (`list<int64>[pyarrow]` for integer ids, `list<string>[pyarrow]` for text), from source to target: `paths["path"].list.len()` gives the number of nodes, `paths.explode("path")` one row per node.
