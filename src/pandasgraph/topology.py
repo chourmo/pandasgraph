@@ -5,6 +5,7 @@ module does not import it."""
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -17,6 +18,8 @@ from pandasgraph._warnings import warn
 
 if TYPE_CHECKING:
     import geopandas as gpd
+
+logger = logging.getLogger(__name__)
 
 
 def first_last_points(lines: gpd.GeoSeries, position: bool = False) -> pd.DataFrame:
@@ -140,7 +143,14 @@ def topology(
     close = ss.coo_array(
         (np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)
     )
-    _, labels = connected_components(close, directed=False)
+    count, labels = connected_components(close, directed=False)
+    logger.info(
+        "topology: %d nodes from %d points, %d joined within %g",
+        count,
+        n,
+        n - count,
+        tolerance,
+    )
 
     # node ids numbered in the order of lines
     ids = pd.factorize(labels[inverse])[0]

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A log, with the `pandasgraph` logger: what `filter_components` and `GeoPandasGraph.from_lines` drop, the nodes joined by `topology`, the chains of `merge_chains`, and the points without a node near them. Nothing is shown by default; `with pandasgraph.report("report.log"):` writes it to a file.
+- `len(graph)` is the number of nodes of a `PandasGraph` or a `GeoPandasGraph`, `node in graph` tells if it has a node, and its display gives its nodes, its arcs and if it is directed.
+
+### Fixed
+
+- `merge_chains` cuts a chain longer than `max_length` in parts of `max_length` edges. The end of the chain could be left as single edges, and the parts had one edge more than `max_length`.
+
 ## 1.4.0 (2027-01-02)
 
 ### Added

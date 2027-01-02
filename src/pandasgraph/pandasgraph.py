@@ -1,3 +1,4 @@
+import logging
 from functools import cached_property
 
 import numpy as np
@@ -10,6 +11,8 @@ from pandasgraph._typing import ArrayLike
 from pandasgraph.aggregate import aggregate as _aggregate
 from pandasgraph.nearest import reach_k as _reach_k
 from pandasgraph.utils import check_direction, csr_to_source_target
+
+logger = logging.getLogger(__name__)
 
 
 def _column_values(df: pd.DataFrame, value, name: str):
@@ -167,6 +170,22 @@ class PandasGraph:
 
         size = n if dummy_sources is None else n + len(dummy_sources)
         self.matrix = ss.csr_array((data, (rows, cols)), shape=(size, size))
+        logger.debug(
+            "%r: %d edges given, %d parallel arcs", self, len(sources), size - n
+        )
+
+    def __len__(self) -> int:
+        """Number of nodes"""
+        return self._n_real
+
+    def __contains__(self, node) -> bool:
+        return node in self._node_index
+
+    def __repr__(self) -> str:
+        kind = "directed" if self.directed else "undirected"
+        # a parallel arc goes through a dummy node: two entries of the matrix
+        arcs = self.matrix.nnz - (self.matrix.shape[0] - self._n_real)
+        return f"{type(self).__name__}({len(self)} nodes, {arcs} arcs, {kind})"
 
     @classmethod
     def from_frame(

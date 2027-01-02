@@ -1048,3 +1048,14 @@ def test_components_strong():
     df = pd.DataFrame({"s": [1, 2, 2], "t": [2, 1, 3]})
     by_edge = components(df, "s", "t", graph=g, connection="strong")
     assert by_edge.iloc[0] == by_edge.iloc[1]
+
+
+def test_length_content_and_display():
+    sources, targets = pd.Series(["a", "b", "a"]), pd.Series(["b", "c", "b"])
+    graph = PandasGraph(sources, targets)
+    assert len(graph) == 3
+    assert "a" in graph and "z" not in graph
+    # the dummy nodes of the parallel arcs are not counted
+    assert repr(graph) == "PandasGraph(3 nodes, 3 arcs, undirected)"
+    graph = PandasGraph(sources.iloc[:2], targets.iloc[:2], directed=True)
+    assert repr(graph) == "PandasGraph(3 nodes, 2 arcs, directed)"

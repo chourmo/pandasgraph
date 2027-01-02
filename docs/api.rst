@@ -41,6 +41,11 @@ Topology
 
 .. autofunction:: first_last_points
 
+Log
+---
+
+.. autofunction:: report
+
 Edge helpers
 ------------
 

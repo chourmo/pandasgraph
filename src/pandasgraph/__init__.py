@@ -6,6 +6,7 @@ importing pandasgraph does not import geopandas.
 """
 
 import importlib
+import logging
 from importlib.util import find_spec
 
 from pandasgraph._deprecation import PandasGraphDeprecationWarning
@@ -16,10 +17,14 @@ from pandasgraph.indicators import (
     is_deadend,
     undirected_degrees,
 )
+from pandasgraph.logs import LOGGER, report
 from pandasgraph.merge import directed_chains, merge_chains, node_groups, split_edges
 from pandasgraph.nodeedges import NodeEdges
 from pandasgraph.pandasgraph import PandasGraph, ReachTable
 from pandasgraph.topology import first_last_points, topology
+
+# a library only adds a NullHandler: the application chooses where the log goes
+logging.getLogger(LOGGER).addHandler(logging.NullHandler())
 
 # names of the optional geo module, imported on first access
 _GEO_NAMES = ("GeoPandasGraph", "PointReachTable")
@@ -58,6 +63,7 @@ __all__ = [
     "is_deadend",
     "merge_chains",
     "node_groups",
+    "report",
     "route_parts",
     "split_edges",
     "topology",

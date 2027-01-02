@@ -672,3 +672,13 @@ def test_snap_without_maximum_distance(unlimited):
 
     assert graph.snap(points, max_distance=unlimited)["distance"].tolist() == [1000]
     assert graph.snap(points, max_distance=1)["distance"].isna().all()
+
+
+def test_log_of_dropped_lines_and_far_points(caplog):
+    lines = _chain_lines(t=[10.0, 20.0, np.nan])
+    with caplog.at_level("INFO", logger="pandasgraph"):
+        graph = GeoPandasGraph.from_lines(lines, weights="t", mask=[False, True, True])
+        graph.snap(gpd.GeoSeries([Point(1e6, 1e6)], crs=graph.crs), max_distance=10)
+    assert "1 lines of 3 out of the mask, 1 without an arc to travel" in caplog.text
+    assert "1 points of 1 without node within 10" in caplog.text
+    assert repr(graph) == "GeoPandasGraph(2 nodes, 1 arcs, undirected)"
